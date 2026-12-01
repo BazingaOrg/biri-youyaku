@@ -30,7 +30,7 @@ fi
 (
   cd server
   uv sync --quiet
-  uv run uvicorn biri_youyaku.app:app --reload --host 127.0.0.1 --port 17821
+  exec uv run uvicorn biri_youyaku.app:app --reload --host 127.0.0.1 --port 17821
 ) &
 BACK_PID=$!
 
@@ -40,7 +40,7 @@ BACK_PID=$!
   if [ ! -d node_modules ]; then
     npm install
   fi
-  npm run dev
+  exec npm run dev
 ) &
 FRONT_PID=$!
 

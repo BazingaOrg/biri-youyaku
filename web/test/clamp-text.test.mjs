@@ -6,7 +6,7 @@ test('list routes wait with skeletons and a note opens with the rabbit', async (
   const app = await readFile(new URL('../src/App.tsx', import.meta.url), 'utf8')
   assert.match(app, /path="\/search"[\s\S]*?<Skeleton count=\{5\} \/>/)
   assert.match(app, /path="\/tasks"[\s\S]*?<Skeleton count=\{6\} \/>/)
-  assert.match(app, /path="\/trash"[\s\S]*?<Skeleton count=\{4\} \/>/)
+  assert.doesNotMatch(app, /path="\/trash"/)
   assert.match(app, /path="\/doc\/:id"[\s\S]*?<PageLoading label="加载笔记…" \/>/)
   assert.match(app, /<Route path="\/">[\s\S]*?<Skeleton count=\{6\} \/>/)
   assert.doesNotMatch(app, /<Route path="\/">[\s\S]*?<PageLoading/)
@@ -15,7 +15,7 @@ test('list routes wait with skeletons and a note opens with the rabbit', async (
 test('clamped titles use one line and a panel tooltip', async () => {
   const clamp = await readFile(new URL('../src/components/ClampText.tsx', import.meta.url), 'utf8')
   const pages = await Promise.all(
-    ['LibraryPage.tsx', 'TrashPage.tsx', 'workspace/MetaBar.tsx', 'up/VideoRow.tsx'].map((name) =>
+    ['LibraryPage.tsx', 'workspace/MetaBar.tsx', 'up/VideoRow.tsx'].map((name) =>
       readFile(new URL(`../src/pages/${name}`, import.meta.url), 'utf8'),
     ),
   )

@@ -9,7 +9,6 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 
 from biri_youyaku.auth import require_token
 from biri_youyaku.config import settings
-from biri_youyaku.db import connect
 from biri_youyaku.jobs import repo
 from biri_youyaku.jobs.model import JobOptions, JobStatus
 from biri_youyaku.jobs.runner import resume_job, start_job
@@ -45,31 +44,16 @@ async def resolve_source(request: Request, url: str = Query(max_length=2048)) ->
         if media.provider == "bilibili" and media.cid is not None
         else media.source_part or ""
     )
-    with connect() as connection:
-        doc = connection.execute(
-            "SELECT id, title, updated_at, deleted_at FROM knowledge_documents WHERE provider=? AND source_id=? AND source_part=?",
-            (media.provider, source_id, part),
-        ).fetchone()
-    existing = None
-    trashed = None
-    if doc is not None:
-        if doc["deleted_at"] is not None:
-            from biri_youyaku.config import KNOWLEDGE_SOFT_DELETE_DAYS
-
-            remaining = (
-                KNOWLEDGE_SOFT_DELETE_DAYS - (repo.now_ms() - doc["deleted_at"]) // 86_400_000
-            )
-            trashed = {
-                "document_id": doc["id"],
-                "title": doc["title"],
-                "days_left": max(0, remaining),
-            }
-        else:
-            existing = {
-                "document_id": doc["id"],
-                "title": doc["title"],
-                "saved_at": doc["updated_at"],
-            }
+    completed = repo.find_completed_readable_by_source(media.provider, source_id, part)
+    existing = (
+        {
+            "document_id": completed.id,
+            "title": completed.title,
+            "saved_at": completed.completed_at or completed.updated_at,
+        }
+        if completed is not None
+        else None
+    )
     active = repo.find_reusable_source(media.provider, source_id, part, task_type="summary")
     return {
         "provider": media.provider,
@@ -77,7 +61,7 @@ async def resolve_source(request: Request, url: str = Query(max_length=2048)) ->
         "source_part": part,
         "canonical_url": media.url,
         "existing": existing,
-        "trashed": trashed,
+        "trashed": None,
         "active_job_id": active.id
         if active is not None
         and active.status not in {JobStatus.COMPLETED, JobStatus.FAILED, JobStatus.CANCELED}

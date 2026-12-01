@@ -8,6 +8,7 @@ export interface StepDef {
   key: string
   label: string
   state: StepState
+  naturalHeight?: boolean
   render: () => ReactNode
 }
 
@@ -92,14 +93,14 @@ export function StepCarousel({steps, currentIndex, followKey}: StepCarouselProps
                     </span>
                     <span className="text-base font-semibold text-ink">{step.label}</span>
                   </div>
-                  {/* 固定高度：每一步、以及同一步内容从无到有的整个过程，盒子高度都不变，
-                      内容超出时由这层自己滚动（短内容留白也照旧，换取各步骤一致的高度）。 */}
                   <div
                     ref={(el) => {
                       boxRefs.current[idx] = el
                     }}
-                    onScroll={(e) => onBoxScroll(e.currentTarget)}
-                    className="min-w-0 h-[clamp(220px,40vh,360px)] overflow-y-auto text-sm leading-6 text-muted"
+                    onScroll={step.naturalHeight ? undefined : (e) => onBoxScroll(e.currentTarget)}
+                    className={`min-w-0 text-sm leading-6 text-muted ${
+                      step.naturalHeight ? 'min-h-[clamp(220px,40vh,360px)]' : 'h-[clamp(220px,40vh,360px)] overflow-y-auto'
+                    }`}
                   >
                     {step.render()}
                   </div>

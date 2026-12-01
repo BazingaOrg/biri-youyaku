@@ -16,3 +16,13 @@ test('file import belongs to the home composer and keeps upload safeguards', asy
   assert.match(panelSource, /添加标题和来源链接（可选）/)
   assert.match(panelSource, /上传及服务端检查完成前，请不要离开此页/)
 })
+
+test('import panel supports drag-and-drop and uses valid bg-brandSoft token', async () => {
+  const panelSource = await readFile(new URL('../src/components/ImportPanel.tsx', import.meta.url), 'utf8')
+  assert.match(panelSource, /onDragEnter=/)
+  assert.match(panelSource, /onDragOver=/)
+  assert.match(panelSource, /onDragLeave=/)
+  assert.match(panelSource, /onDrop=/)
+  assert.match(panelSource, /bg-brandSoft/)
+  assert.doesNotMatch(panelSource, /bg-brand-soft/)
+})

@@ -17,7 +17,7 @@ test('search page scopes and highlights without inventing library-wide totals', 
   assert.match(searchSource, /已在标题、UP 主、BV 号、标签、笔记和字幕中查找/)
   assert.doesNotMatch(searchSource, /搜索笔记或字幕/)
   assert.match(omniSource, /生成笔记/)
-  assert.match(browseSource, /onClear=\{searching \? \(\) => navigate\('\/'\) : undefined\}/)
+  assert.match(browseSource, /onClear=\{searching \? \(\) => document\.getElementById\('omni'\)\?\.focus\(\) : undefined\}/)
   assert.match(browseSource, /<OmniBar/)
   assert.doesNotMatch(librarySource, /<OmniBar/)
   assert.doesNotMatch(searchSource, /<OmniBar/)

@@ -1,19 +1,17 @@
 import {useEffect, useRef} from 'react'
 import type {Job} from '../lib/api'
 import {isTerminal} from '../lib/jobStatus'
-import {clearActive} from '../lib/activeJob'
 import {friendlyError} from '../lib/errorMap'
 import {useToast} from '../components/ToastProvider'
 import {useRuntimeConfig} from './useRuntimeConfig'
 
 /**
- * 终态 toast 与 localStorage 清理。
+ * 终态 toast。
  *
  * - `notifiedRef`：去重每个 `<jobId>:<status>` 的 toast，离开终态时清掉（让 retry
  *   后再次进入 FAILED 时还能再弹一次）。
  * - `sawRunningRef`：只在「本会话里观察到 running 状态」的转移上弹 toast；直接打开
- *   已完成 / 失败 / 取消的历史任务时跳过 toast，但仍做 `clearActive` 兜底（带 jobId
- *   参数会自动跳过不匹配的 active 指针，安全）。
+ *   已完成 / 失败 / 取消的历史任务时跳过 toast。
  *
  * 切换 jobId 时两个 ref 都会清空，避免跨任务残留。
  */
@@ -40,7 +38,6 @@ export function useTerminalToast(job: Job | null, jobId: string | null) {
     const key = `${jobId}:${job.status}`
     if (notifiedRef.current === key) return
     notifiedRef.current = key
-    clearActive(jobId)
     // 没在本会话里见过 running 状态 → 是「直接打开历史任务」，不弹 toast
     if (sawRunningRef.current !== jobId) return
     const taskName = job.title || undefined

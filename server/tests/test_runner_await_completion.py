@@ -120,3 +120,30 @@ async def test_canceling_one_waiter_does_not_cancel_shared_completion_future(mon
     release.set()
     assert await second_waiter == JobStatus.COMPLETED
     assert job.id not in runner._completion
+
+
+@pytest.mark.asyncio
+async def test_await_job_completion_returns_immediately_when_no_active_task(monkeypatch, tmp_path):
+    """Non-terminal job with no active task must return immediately instead of hanging."""
+    job = _make_job(tmp_path, monkeypatch, JobStatus.SUMMARIZING)
+    runner._registry.reset_for_tests()
+
+    result = await asyncio.wait_for(runner.await_job_completion(job.id), timeout=0.1)
+
+    assert result == JobStatus.SUMMARIZING
+    assert job.id not in runner._completion
+
+
+@pytest.mark.asyncio
+async def test_job_lifecycle_clears_llm_api_key_on_normal_completion(monkeypatch, tmp_path):
+    monkeypatch.setattr(db.settings, "db_path", tmp_path / "jobs.db")
+    db.init_db()
+    job = repo.create_job("https://www.bilibili.com/video/BV123", JobOptions())
+    runner._registry.reset_for_tests()
+    runner._registry.remember_key(job.id, "sk-temp-key")
+    assert runner._registry.llm_api_keys.get(job.id) == "sk-temp-key"
+
+    async with runner._job_lifecycle(job.id, JobStatus.SUMMARIZING):
+        pass
+
+    assert job.id not in runner._registry.llm_api_keys

@@ -68,25 +68,34 @@ export function formatTokenCount(tokenUsage: Record<string, unknown> | undefined
   return `${total} tokens`
 }
 
+const dateTimeFormatter = new Intl.DateTimeFormat('zh-CN', {
+  month: '2-digit',
+  day: '2-digit',
+  hour: '2-digit',
+  minute: '2-digit',
+})
+
+const savedDayFormatter = new Intl.DateTimeFormat('zh-CN', {
+  month: '2-digit',
+  day: '2-digit',
+})
+
+const fullDayFormatter = new Intl.DateTimeFormat('zh-CN', {
+  year: 'numeric',
+  month: '2-digit',
+  day: '2-digit',
+})
+
 export function formatDate(ms: number) {
-  return new Intl.DateTimeFormat('zh-CN', {
-    month: '2-digit',
-    day: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit',
-  }).format(new Date(ms))
+  return dateTimeFormatter.format(new Date(ms))
 }
 
 export function formatSavedDay(ms?: number | null) {
   if (ms == null || Number.isNaN(ms)) return ''
-  return new Intl.DateTimeFormat('zh-CN', {month: '2-digit', day: '2-digit'}).format(new Date(ms))
+  return savedDayFormatter.format(new Date(ms))
 }
 
 /** 仅年月日：UP 投稿列表跨越多年，需要带年份。 */
 export function formatDay(ms: number) {
-  return new Intl.DateTimeFormat('zh-CN', {
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-  }).format(new Date(ms))
+  return fullDayFormatter.format(new Date(ms))
 }

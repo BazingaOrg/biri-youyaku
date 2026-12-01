@@ -1,15 +1,14 @@
 import {useCallback, useEffect, useMemo, useRef, useState} from 'react'
 import {RotateCw, Search} from 'lucide-react'
-import {getLatestDistillRun, getUpVideos, createJob, type DistillRun, type JobStatus, type UpOrder, type UpVideo} from '../../lib/api'
+import {getUpVideos, createJob, type JobStatus, type UpOrder, type UpVideo} from '../../lib/api'
 import {isRunning} from '../../lib/jobStatus'
 import {useRuntimeConfig} from '../../hooks/useRuntimeConfig'
-import {useTaskAlerts} from '../../hooks/useTaskAlerts'
+import {useRefreshTaskAlerts} from '../../hooks/useTaskAlerts'
 import {Spinner} from '../../components/Spinner'
 import {Skeleton} from '../../components/Skeleton'
-import {DistillPanel} from '../../components/DistillPanel'
+import {Segmented} from '../../components/Segmented'
 import {useToast} from '../../components/ToastProvider'
 import {BackButton} from '../../components/BackButton'
-import {DistillButton} from './DistillButton'
 import {VideoRow} from './VideoRow'
 
 import {createdNoteId, creationMessage} from '../../lib/jobCreation'
@@ -17,14 +16,10 @@ import {catalogQuery} from '../../lib/urlState'
 import {useUrlState} from '../../hooks/useUrlState'
 import {readViewState, saveViewState} from '../../lib/sessionRestore'
 
-// 蒸馏语料是实验性功能：默认隐藏入口（后端 API 照常可用），
-// 想启用时在 web/.env 里设 VITE_DISTILL_ENABLED=true 后重新构建。
-const DISTILL_ENABLED = (import.meta.env.VITE_DISTILL_ENABLED ?? '') === 'true'
-
 export function UpList({mid}: {mid: number}) {
   const toast = useToast()
   const runtime = useRuntimeConfig()
-  const {refresh: refreshTaskAlerts} = useTaskAlerts()
+  const refreshTaskAlerts = useRefreshTaskAlerts()
   const [videos, setVideos] = useState<UpVideo[]>([])
   const [author, setAuthor] = useState('')
   const [total, setTotal] = useState(0)
@@ -46,10 +41,6 @@ export function UpList({mid}: {mid: number}) {
   // 一键总结后的乐观覆盖：bvid -> {status, job_id}，不刷新就能立刻显示「进行中」。
   const [overrides, setOverrides] = useState<Record<string, {status: JobStatus; job_id: string; readId: string | null}>>({})
   const [summarizing, setSummarizing] = useState<Set<string>>(new Set())
-  // 蒸馏语料：null=没有 run（展示按钮），非 null=展示进度面板。distillChecked 之前
-  // 先不渲染按钮/面板，避免"先闪一下按钮再切成面板"。
-  const [distillRun, setDistillRun] = useState<DistillRun | null>(null)
-  const [distillChecked, setDistillChecked] = useState(false)
   const requestGenerationRef = useRef(0)
   const activeRequestRef = useRef<{controller: AbortController; generation: number} | null>(null)
 
@@ -126,27 +117,6 @@ export function UpList({mid}: {mid: number}) {
     }
   }, [loading])
 
-  // 进页面先查一次有没有正在跑（或已跑完/失败）的蒸馏 run，有就直接展示面板而不是按钮。
-  useEffect(() => {
-    if (!DISTILL_ENABLED) return
-    let cancelled = false
-    setDistillChecked(false)
-    setDistillRun(null)
-    void getLatestDistillRun(mid)
-      .then((res) => {
-        if (!cancelled) setDistillRun(res.run)
-      })
-      .catch(() => {
-        // 查询失败就当没有 run 处理，回退成按钮；真要启动时后端仍会用 409 兜底。
-      })
-      .finally(() => {
-        if (!cancelled) setDistillChecked(true)
-      })
-    return () => {
-      cancelled = true
-    }
-  }, [mid])
-
   // 滚到底自动加载下一页。
   const sentinelRef = useRef<HTMLDivElement | null>(null)
   useEffect(() => {
@@ -218,7 +188,7 @@ export function UpList({mid}: {mid: number}) {
 
   return (
     <div className="grid content-start gap-5">
-      <header className="grid gap-4 px-4 sm:px-5">
+      <header className="grid gap-4">
         <BackButton />
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div className="min-w-0">
@@ -229,15 +199,11 @@ export function UpList({mid}: {mid: number}) {
               共 {total} 条投稿{videos.length > 0 && ` · 已加载 ${videos.length}`}
             </p>
           </div>
-          {DISTILL_ENABLED && distillChecked && !distillRun && <DistillButton mid={mid} onStarted={setDistillRun} />}
         </div>
-        {DISTILL_ENABLED && distillChecked && distillRun && (
-          <DistillPanel key={distillRun.id} mid={mid} run={distillRun} onRunChange={setDistillRun} />
-        )}
       </header>
 
-      <section className="min-w-0 px-4 sm:px-5">
-        <div className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-2 border-y border-line/70 py-3">
+      <section className="min-w-0">
+        <div className="grid grid-cols-1 items-center gap-2 border-y border-line/70 py-3 sm:grid-cols-[minmax(0,1fr)_auto]">
           <label className="relative block min-w-0">
             <Search size={15} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-muted" />
             <input
@@ -248,49 +214,29 @@ export function UpList({mid}: {mid: number}) {
               className="min-h-11 w-full rounded-2xl bg-lift py-2 pl-10 pr-3 text-sm outline-none placeholder:text-muted/55 focus:ring-2 focus:ring-brand/30"
             />
           </label>
-          <div className="flex gap-1 rounded-2xl bg-lift p-1 text-xs">
-            {(
-              [
-                ['all', '全部'],
-                ['todo', `未总结${counts.todo ? ` ${counts.todo}` : ''}`],
-                ['done', `已总结${counts.done ? ` ${counts.done}` : ''}`],
-              ] as Array<[typeof filter, string]>
-            ).map(([key, label]) => (
-              <button
-                key={key}
-                type="button"
-                onClick={() => setParams({filter: key === 'all' ? null : key})}
-                className={`min-h-9 whitespace-nowrap rounded-xl px-3 transition-[background-color,color] ${
-                  filter === key ? 'bg-brandSolid text-onBrand shadow-card' : 'text-muted hover:text-ink'
-                }`}
-              >
-                {label}
-              </button>
-            ))}
-          </div>
+          <Segmented
+            ariaLabel="筛选投稿"
+            value={filter}
+            onChange={(next) => setParams({filter: next === 'all' ? null : next})}
+            options={[
+              {value: 'all', label: '全部'},
+              {value: 'todo', label: '未总结', count: counts.todo || null},
+              {value: 'done', label: '已总结', count: counts.done || null},
+            ]}
+          />
         </div>
 
         <div className="flex items-center justify-end gap-2 pt-2 text-xs text-muted">
           <span>排序</span>
-          <div className="flex gap-1 rounded-2xl bg-lift p-1">
-            {(
-              [
-                ['pubdate', '最新'],
-                ['click', '最热'],
-              ] as Array<[UpOrder, string]>
-            ).map(([key, label]) => (
-              <button
-                key={key}
-                type="button"
-                onClick={() => setParams({order: key === 'pubdate' ? null : key})}
-                className={`min-h-8 rounded-xl px-3 transition-[background-color,color] ${
-                  order === key ? 'bg-brandSolid text-onBrand shadow-card' : 'text-muted hover:text-ink'
-                }`}
-              >
-                {label}
-              </button>
-            ))}
-          </div>
+          <Segmented
+            ariaLabel="排序方式"
+            value={order}
+            onChange={(next) => setParams({order: next === 'pubdate' ? null : next})}
+            options={[
+              {value: 'pubdate', label: '最新'},
+              {value: 'click', label: '最热'},
+            ]}
+          />
         </div>
 
         <div className="py-3">

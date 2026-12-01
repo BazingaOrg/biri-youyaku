@@ -214,13 +214,10 @@ async def test_job_lifecycle_persists_domain_error_code(monkeypatch, tmp_path):
     assert failed.error_message == "blocked"
 
 
-def test_recovery_skips_distill_and_does_not_resend_email(monkeypatch, tmp_path):
+def test_recovery_does_not_resend_email(monkeypatch, tmp_path):
     monkeypatch.setattr(db.settings, "db_path", tmp_path / "jobs.db")
     runner._registry.reset_for_tests()
     db.init_db()
-    distill = repo.create_job(
-        "https://www.bilibili.com/video/BV-distill", JobOptions(task_type="distill")
-    )
     email = repo.create_job("https://www.bilibili.com/video/BV-email", JobOptions(email_enabled=True))
     repo.update_status(email.id, JobStatus.EMAILING)
     started: list[str] = []
@@ -230,8 +227,8 @@ def test_recovery_skips_distill_and_does_not_resend_email(monkeypatch, tmp_path)
 
     runner.recover_unfinished_jobs()
 
-    assert distill.id not in started
-    assert distill.id not in resumed
+    assert started == []
+    assert resumed == []
     recovered_email = repo.get_job(email.id)
     assert recovered_email.status == JobStatus.FAILED
     assert recovered_email.error_code == "DELIVERY_UNKNOWN"

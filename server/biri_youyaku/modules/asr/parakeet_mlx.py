@@ -15,7 +15,6 @@ import time
 from pathlib import Path
 from typing import Any
 
-from biri_youyaku.config import settings
 from biri_youyaku.modules._cache import singleflight_singleton
 from biri_youyaku.modules.asr.base import (
     ProgressCallback,
@@ -39,8 +38,7 @@ def _load_model() -> Any:
         raise RuntimeError(
             "parakeet-mlx 未安装。在 server 目录执行：uv sync --extra asr-mlx"
         ) from exc
-    # 允许通过 SENSEVOICE_MODEL_DIR 复用「自定义模型路径」语义，没必要再多加一个配置项
-    model_id = settings.sensevoice_model_dir or "mlx-community/parakeet-tdt-0.6b-v3"
+    model_id = "mlx-community/parakeet-tdt-0.6b-v3"
     logger.info("Loading Parakeet MLX model: %s", model_id)
     return from_pretrained(model_id)
 

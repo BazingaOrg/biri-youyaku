@@ -1,7 +1,7 @@
 import sqlite3
+import threading
 from contextlib import contextmanager
 from pathlib import Path
-from threading import Lock, RLock
 from typing import Iterator
 
 from biri_youyaku.config import settings
@@ -46,26 +46,6 @@ CREATE TABLE IF NOT EXISTS jobs (
 CREATE INDEX IF NOT EXISTS idx_jobs_status ON jobs(status);
 CREATE INDEX IF NOT EXISTS idx_jobs_created ON jobs(created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_jobs_bvid ON jobs(bvid) WHERE bvid IS NOT NULL;
-
--- 作者蒸馏语料（distill）跑的独立记录：与 jobs 表数据隔离，一个 run 对应
--- data/distill/<mid>/ 下的一份语料包。task_type="distill" 的 job 仍住在 jobs 表，
--- 只是不进主历史列表（见 jobs/repo.py list_jobs 的 json_extract 过滤）。
-CREATE TABLE IF NOT EXISTS distill_runs (
-  id                TEXT PRIMARY KEY,
-  mid               INTEGER NOT NULL,
-  up_name           TEXT,
-  status            TEXT NOT NULL,
-  video_limit       INTEGER NOT NULL,
-  dynamics_status   TEXT,
-  counters_json     TEXT,
-  error             TEXT,
-  dir_path          TEXT NOT NULL,
-  created_at        INTEGER NOT NULL,
-  updated_at        INTEGER NOT NULL
-);
-
-CREATE INDEX IF NOT EXISTS idx_distill_runs_mid ON distill_runs(mid);
-CREATE INDEX IF NOT EXISTS idx_distill_runs_status ON distill_runs(status);
 
 -- 每次 LLM 请求的供应商用量。金额只存供应商确认的最小货币单位（micros），
 -- 不从 token 数或静态价目表推算。
@@ -117,144 +97,15 @@ CREATE TABLE IF NOT EXISTS pending_file_cleanup (
 );
 CREATE INDEX IF NOT EXISTS idx_pending_file_cleanup_updated ON pending_file_cleanup(updated_at);
 
--- A3 knowledge registry: durable summary/transcript artifacts linked from jobs.
--- History delete unlinks jobs only; knowledge files stay until permanent document delete (D).
-CREATE TABLE IF NOT EXISTS knowledge_documents (
-  id TEXT PRIMARY KEY,
-  provider TEXT NOT NULL,
-  source_id TEXT NOT NULL,
-  source_part TEXT NOT NULL DEFAULT '',
-  external_bvid TEXT,
-  external_cid INTEGER,
-  title TEXT,
-  author TEXT,
-  mid INTEGER,
-  source_url TEXT,
-  tags_json TEXT,
-  duration REAL,
-  tldr TEXT,
-  created_at INTEGER NOT NULL,
-  updated_at INTEGER NOT NULL,
-  deleted_at INTEGER,
-  delete_reason TEXT,
-  UNIQUE(provider, source_id, source_part)
+-- 历史总结与字幕全文检索索引（单源真相在 jobs 表与磁盘摘要文件，可随时重建）。
+CREATE VIRTUAL TABLE IF NOT EXISTS job_search_fts USING fts5(
+  job_id UNINDEXED,
+  title,
+  author,
+  summary,
+  transcript,
+  tokenize='unicode61'
 );
-
-CREATE TABLE IF NOT EXISTS knowledge_artifacts (
-  id TEXT PRIMARY KEY,
-  document_id TEXT NOT NULL REFERENCES knowledge_documents(id),
-  kind TEXT NOT NULL,
-  content_hash TEXT NOT NULL,
-  storage_path TEXT NOT NULL,
-  byte_size INTEGER NOT NULL,
-  created_at INTEGER NOT NULL,
-  UNIQUE(document_id, kind, content_hash)
-);
-
-CREATE TABLE IF NOT EXISTS knowledge_content_revisions (
-  id TEXT PRIMARY KEY,
-  document_id TEXT NOT NULL REFERENCES knowledge_documents(id),
-  artifact_id TEXT NOT NULL REFERENCES knowledge_artifacts(id),
-  content_hash TEXT NOT NULL,
-  subtitle_source TEXT,
-  created_at INTEGER NOT NULL,
-  UNIQUE(document_id, content_hash)
-);
-
-CREATE TABLE IF NOT EXISTS knowledge_summary_revisions (
-  id TEXT PRIMARY KEY,
-  document_id TEXT NOT NULL REFERENCES knowledge_documents(id),
-  artifact_id TEXT NOT NULL REFERENCES knowledge_artifacts(id),
-  content_hash TEXT NOT NULL,
-  source_job_id TEXT,
-  is_active INTEGER NOT NULL DEFAULT 1,
-  created_at INTEGER NOT NULL
-);
-CREATE INDEX IF NOT EXISTS idx_knowledge_summary_active
-  ON knowledge_summary_revisions(document_id, is_active);
-
-CREATE TABLE IF NOT EXISTS knowledge_job_links (
-  job_id TEXT PRIMARY KEY,
-  document_id TEXT NOT NULL REFERENCES knowledge_documents(id),
-  summary_revision_id TEXT,
-  content_revision_id TEXT,
-  linked_at INTEGER NOT NULL,
-  unlinked_at INTEGER
-);
-CREATE INDEX IF NOT EXISTS idx_knowledge_job_links_document
-  ON knowledge_job_links(document_id);
-
-CREATE TABLE IF NOT EXISTS knowledge_reconcile (
-  job_id TEXT PRIMARY KEY,
-  status TEXT NOT NULL,
-  reason TEXT,
-  attempts INTEGER NOT NULL DEFAULT 0,
-  last_error TEXT,
-  created_at INTEGER NOT NULL,
-  updated_at INTEGER NOT NULL
-);
-
--- B: FTS-first summary chunks (active summary revisions only; rebuildable).
-CREATE TABLE IF NOT EXISTS knowledge_rag_chunks (
-  id TEXT PRIMARY KEY,
-  document_id TEXT NOT NULL,
-  summary_revision_id TEXT NOT NULL,
-  source_level TEXT NOT NULL DEFAULT 'summary',
-  heading_path TEXT NOT NULL,
-  chunk_text TEXT NOT NULL,
-  chunk_ord INTEGER NOT NULL,
-  start_sec REAL,
-  created_at INTEGER NOT NULL
-);
-CREATE INDEX IF NOT EXISTS idx_knowledge_rag_chunks_doc ON knowledge_rag_chunks(document_id);
-CREATE INDEX IF NOT EXISTS idx_knowledge_rag_chunks_rev ON knowledge_rag_chunks(summary_revision_id);
-
-CREATE VIRTUAL TABLE IF NOT EXISTS knowledge_rag_chunks_fts USING fts5(
-  chunk_id UNINDEXED,
-  document_id UNINDEXED,
-  summary_revision_id UNINDEXED,
-  heading_path,
-  body,
-  tokenize = 'unicode61'
-);
-
--- C: FTS transcript evidence chunks (raw windows; rebuildable from artifacts).
-CREATE TABLE IF NOT EXISTS knowledge_transcript_chunks (
-  id TEXT PRIMARY KEY,
-  document_id TEXT NOT NULL,
-  content_revision_id TEXT NOT NULL,
-  source_level TEXT NOT NULL DEFAULT 'transcript',
-  start_sec REAL NOT NULL,
-  end_sec REAL NOT NULL,
-  subtitle_source TEXT,
-  chunk_text TEXT NOT NULL,
-  chunk_ord INTEGER NOT NULL,
-  created_at INTEGER NOT NULL
-);
-CREATE INDEX IF NOT EXISTS idx_knowledge_transcript_chunks_doc
-  ON knowledge_transcript_chunks(document_id);
-CREATE INDEX IF NOT EXISTS idx_knowledge_transcript_chunks_rev
-  ON knowledge_transcript_chunks(content_revision_id);
-
-CREATE VIRTUAL TABLE IF NOT EXISTS knowledge_transcript_chunks_fts USING fts5(
-  chunk_id UNINDEXED,
-  document_id UNINDEXED,
-  content_revision_id UNINDEXED,
-  body,
-  tokenize = 'unicode61'
-);
-
--- D: document lifecycle audit (soft_delete | restore | purge | backup).
-CREATE TABLE IF NOT EXISTS knowledge_audit_events (
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
-  occurred_at INTEGER NOT NULL,
-  action TEXT NOT NULL,
-  document_id TEXT,
-  detail_json TEXT,
-  actor TEXT
-);
-CREATE INDEX IF NOT EXISTS idx_knowledge_audit_occurred
-  ON knowledge_audit_events(occurred_at DESC);
 """
 
 # 已废弃的旧列：去重改走 bvid 查询（不再用 content_hash），旧 SELECT * 兼容列也不再需要。
@@ -262,185 +113,59 @@ CREATE INDEX IF NOT EXISTS idx_knowledge_audit_occurred
 _LEGACY_COLUMNS = ("content_hash", "segments_json")
 _LEGACY_INDEXES = ("idx_jobs_content_hash", "idx_jobs_bvid_cid")
 
-_connection: sqlite3.Connection | None = None
-_connection_path: Path | None = None
-_connection_lock = Lock()
-_write_lock = RLock()
-
-
-@contextmanager
-def exclusive_write() -> Iterator[None]:
-    """Serialize register and purge. They share one SQLite connection."""
-    with _write_lock:
-        yield
+_thread_local = threading.local()
+_all_connections: set[sqlite3.Connection] = set()
+_connections_lock = threading.Lock()
 
 
 def connect() -> sqlite3.Connection:
-    global _connection, _connection_path
+    """Return a per-thread SQLite connection for the configured db_path."""
     db_path = Path(settings.db_path)
     db_path.parent.mkdir(parents=True, exist_ok=True)
-    with _connection_lock:
-        if _connection is not None and _connection_path != db_path:
-            _connection.close()
-            _connection = None
-        if _connection is None:
-            _connection = sqlite3.connect(db_path, check_same_thread=False)
-            _connection_path = db_path
-            _connection.row_factory = sqlite3.Row
-            _connection.execute("PRAGMA journal_mode=WAL")
-            _connection.execute("PRAGMA synchronous=NORMAL")
-            _connection.execute("PRAGMA busy_timeout=5000")
-        return _connection
+    connection: sqlite3.Connection | None = getattr(_thread_local, "connection", None)
+    connection_path: Path | None = getattr(_thread_local, "connection_path", None)
+    if connection is not None and connection_path != db_path:
+        close_connection()
+        connection = None
+    if connection is None:
+        connection = sqlite3.connect(db_path)
+        connection.row_factory = sqlite3.Row
+        connection.execute("PRAGMA journal_mode=WAL")
+        connection.execute("PRAGMA synchronous=NORMAL")
+        connection.execute("PRAGMA busy_timeout=5000")
+        _thread_local.connection = connection
+        _thread_local.connection_path = db_path
+        with _connections_lock:
+            _all_connections.add(connection)
+    return connection
 
 
-def _backfill_knowledge_document_meta(
-    connection: sqlite3.Connection, *, tldr_limit: int = 200
-) -> None:
-    """Copy tags/duration from latest completed jobs; parse tldr from summary files.
-
-    Only fills empty document columns. Safe to re-run. tldr file reads are capped.
-    """
-    knowledge_doc_columns = {
-        row["name"]
-        for row in connection.execute("PRAGMA table_info(knowledge_documents)").fetchall()
-    }
-    if not knowledge_doc_columns:
-        return
-    jobs_columns = {row["name"] for row in connection.execute("PRAGMA table_info(jobs)").fetchall()}
-    if "bvid" not in jobs_columns:
-        return
-    if "tags_json" in knowledge_doc_columns and "tags_json" in jobs_columns:
-        connection.execute(
-            """
-            UPDATE knowledge_documents
-            SET tags_json = (
-              SELECT j.tags_json FROM jobs j
-              WHERE j.bvid = knowledge_documents.external_bvid
-                AND j.cid = knowledge_documents.external_cid
-                AND j.status = 'COMPLETED'
-                AND IFNULL(j.summary_path, '') != ''
-                AND IFNULL(j.tags_json, '') != ''
-              ORDER BY j.completed_at DESC, j.created_at DESC
-              LIMIT 1
-            )
-            WHERE provider = 'bilibili'
-              AND (tags_json IS NULL OR tags_json = '')
-              AND EXISTS (
-                SELECT 1 FROM jobs j
-                WHERE j.bvid = knowledge_documents.external_bvid
-                  AND j.cid = knowledge_documents.external_cid
-                  AND j.status = 'COMPLETED'
-                  AND IFNULL(j.summary_path, '') != ''
-                  AND IFNULL(j.tags_json, '') != ''
-              )
-            """
-        )
-    if "duration" in knowledge_doc_columns and "duration" in jobs_columns:
-        connection.execute(
-            """
-            UPDATE knowledge_documents
-            SET duration = (
-              SELECT j.duration FROM jobs j
-              WHERE j.bvid = knowledge_documents.external_bvid
-                AND j.cid = knowledge_documents.external_cid
-                AND j.status = 'COMPLETED'
-                AND IFNULL(j.summary_path, '') != ''
-                AND j.duration IS NOT NULL
-              ORDER BY j.completed_at DESC, j.created_at DESC
-              LIMIT 1
-            )
-            WHERE provider = 'bilibili'
-              AND duration IS NULL
-              AND EXISTS (
-                SELECT 1 FROM jobs j
-                WHERE j.bvid = knowledge_documents.external_bvid
-                  AND j.cid = knowledge_documents.external_cid
-                  AND j.status = 'COMPLETED'
-                  AND IFNULL(j.summary_path, '') != ''
-                  AND j.duration IS NOT NULL
-              )
-            """
-        )
-    if "tldr" not in knowledge_doc_columns:
-        return
-    from biri_youyaku.knowledge.summary_meta import extract_tldr
-    from biri_youyaku.modules.storage import summary as summary_storage
-
-    connection.commit()
-    rows = connection.execute(
-        """
-        SELECT id, external_bvid, external_cid
-        FROM knowledge_documents
-        WHERE provider = 'bilibili'
-          AND tldr IS NULL
-        LIMIT ?
-        """,
-        (int(tldr_limit),),
-    ).fetchall()
-    for row in rows:
-        job = connection.execute(
-            """
-            SELECT summary_path FROM jobs
-            WHERE bvid = ? AND cid = ?
-              AND status = 'COMPLETED'
-              AND IFNULL(summary_path, '') != ''
-            ORDER BY completed_at DESC, created_at DESC
-            LIMIT 1
-            """,
-            (row["external_bvid"], row["external_cid"]),
-        ).fetchone()
-        tldr = ""
-        if job is not None:
-            path = summary_storage.resolve_stored_path(job["summary_path"])
-            try:
-                if path.is_file():
-                    tldr = extract_tldr(path.read_text(encoding="utf-8")) or ""
-            except OSError:
-                tldr = ""
-        connection.execute(
-            """
-            UPDATE knowledge_documents
-            SET tldr = ?
-            WHERE id = ? AND tldr IS NULL
-            """,
-            (tldr, row["id"]),
-        )
-        connection.commit()
+def close_connection() -> None:
+    """Close and forget the current thread's SQLite connection (if any)."""
+    connection: sqlite3.Connection | None = getattr(_thread_local, "connection", None)
+    _thread_local.connection = None
+    _thread_local.connection_path = None
+    if connection is not None:
+        with _connections_lock:
+            _all_connections.discard(connection)
+        try:
+            connection.close()
+        except sqlite3.Error:
+            pass
 
 
-def _backfill_rag_chunk_start_sec(connection: sqlite3.Connection, *, limit: int = 100) -> None:
-    rag_columns = {
-        row["name"]
-        for row in connection.execute("PRAGMA table_info(knowledge_rag_chunks)").fetchall()
-    }
-    if "start_sec" not in rag_columns:
-        return
-    from biri_youyaku.knowledge.chunker import parse_chunk_start_sec
-
-    rows = connection.execute(
-        """
-        SELECT c.id AS id, c.heading_path AS heading_path, c.chunk_text AS chunk_text
-        FROM knowledge_rag_chunks c
-        JOIN knowledge_summary_revisions sr
-          ON sr.id = c.summary_revision_id AND sr.is_active = 1
-        WHERE c.start_sec IS NULL
-          AND (
-            c.heading_path GLOB '[0-9]*:[0-9][0-9]*'
-            OR c.chunk_text GLOB '*## [0-9]*:[0-9][0-9]*'
-            OR c.chunk_text GLOB '*### [0-9]*:[0-9][0-9]*'
-          )
-        LIMIT ?
-        """,
-        (int(limit),),
-    ).fetchall()
-    for row in rows:
-        start_sec = parse_chunk_start_sec(row["heading_path"], row["chunk_text"])
-        if start_sec is None:
-            continue
-        connection.execute(
-            "UPDATE knowledge_rag_chunks SET start_sec = ? WHERE id = ? AND start_sec IS NULL",
-            (float(start_sec), row["id"]),
-        )
+def close_all_connections() -> None:
+    """Close all tracked SQLite connections across threads (lifespan shutdown)."""
+    _thread_local.connection = None
+    _thread_local.connection_path = None
+    with _connections_lock:
+        connections = list(_all_connections)
+        _all_connections.clear()
+    for connection in connections:
+        try:
+            connection.close()
+        except sqlite3.Error:
+            pass
 
 
 @contextmanager
@@ -455,72 +180,6 @@ def maintenance_connection() -> Iterator[sqlite3.Connection]:
         connection.commit()
     finally:
         connection.close()
-
-
-def _migrate_knowledge_document_identity(connection: sqlite3.Connection) -> None:
-    columns = {
-        row["name"] for row in connection.execute("PRAGMA table_info(knowledge_documents)")
-    }
-    if not columns or {"source_id", "source_part"}.issubset(columns):
-        return
-    connection.execute("SAVEPOINT source_identity_migration")
-    try:
-        before = connection.execute("SELECT COUNT(*) AS n FROM knowledge_documents").fetchone()["n"]
-        connection.execute("DROP TABLE IF EXISTS knowledge_documents_v2")
-        connection.execute(
-            """
-            CREATE TABLE knowledge_documents_v2 (
-              id TEXT PRIMARY KEY,
-              provider TEXT NOT NULL,
-              source_id TEXT NOT NULL,
-              source_part TEXT NOT NULL DEFAULT '',
-              external_bvid TEXT,
-              external_cid INTEGER,
-              title TEXT,
-              author TEXT,
-              mid INTEGER,
-              source_url TEXT,
-              tags_json TEXT,
-              duration REAL,
-              tldr TEXT,
-              created_at INTEGER NOT NULL,
-              updated_at INTEGER NOT NULL,
-              deleted_at INTEGER,
-              delete_reason TEXT,
-              UNIQUE(provider, source_id, source_part)
-            )
-            """
-        )
-        connection.execute(
-            """
-            INSERT INTO knowledge_documents_v2 (
-              id, provider, source_id, source_part, external_bvid, external_cid,
-              title, author, mid, source_url, tags_json, duration, tldr,
-              created_at, updated_at, deleted_at, delete_reason
-            )
-            SELECT
-              id, provider, external_bvid, CAST(external_cid AS TEXT), external_bvid, external_cid,
-              title, author, mid, source_url, tags_json, duration, tldr,
-              created_at, updated_at, deleted_at, delete_reason
-            FROM knowledge_documents
-            """
-        )
-        after = connection.execute("SELECT COUNT(*) AS n FROM knowledge_documents_v2").fetchone()["n"]
-        if before != after:
-            raise RuntimeError("knowledge document identity migration lost rows")
-        common_columns = ", ".join(sorted(columns))
-        mismatch = connection.execute(
-            f"SELECT {common_columns} FROM knowledge_documents EXCEPT SELECT {common_columns} FROM knowledge_documents_v2 LIMIT 1"
-        ).fetchone()
-        if mismatch is not None:
-            raise RuntimeError("knowledge document identity migration changed existing metadata")
-        connection.execute("DROP TABLE knowledge_documents")
-        connection.execute("ALTER TABLE knowledge_documents_v2 RENAME TO knowledge_documents")
-        connection.execute("RELEASE SAVEPOINT source_identity_migration")
-    except BaseException:
-        connection.execute("ROLLBACK TO SAVEPOINT source_identity_migration")
-        connection.execute("RELEASE SAVEPOINT source_identity_migration")
-        raise
 
 
 def init_db() -> None:
@@ -595,54 +254,6 @@ def init_db() -> None:
             connection.execute(
                 "ALTER TABLE provider_balance_snapshots ADD COLUMN scope TEXT NOT NULL DEFAULT 'account_balance'"
             )
-        knowledge_doc_columns = {
-            row["name"]
-            for row in connection.execute("PRAGMA table_info(knowledge_documents)").fetchall()
-        }
-        if knowledge_doc_columns:
-            if "deleted_at" not in knowledge_doc_columns:
-                connection.execute("ALTER TABLE knowledge_documents ADD COLUMN deleted_at INTEGER")
-            if "delete_reason" not in knowledge_doc_columns:
-                connection.execute("ALTER TABLE knowledge_documents ADD COLUMN delete_reason TEXT")
-            if "tags_json" not in knowledge_doc_columns:
-                connection.execute("ALTER TABLE knowledge_documents ADD COLUMN tags_json TEXT")
-            if "duration" not in knowledge_doc_columns:
-                connection.execute("ALTER TABLE knowledge_documents ADD COLUMN duration REAL")
-            if "tldr" not in knowledge_doc_columns:
-                connection.execute("ALTER TABLE knowledge_documents ADD COLUMN tldr TEXT")
-        _migrate_knowledge_document_identity(connection)
-        connection.execute(
-            """
-            CREATE INDEX IF NOT EXISTS idx_knowledge_job_links_document
-              ON knowledge_job_links(document_id)
-            """
-        )
-        rag_columns = {
-            row["name"]
-            for row in connection.execute("PRAGMA table_info(knowledge_rag_chunks)").fetchall()
-        }
-        if rag_columns and "start_sec" not in rag_columns:
-            connection.execute("ALTER TABLE knowledge_rag_chunks ADD COLUMN start_sec REAL")
-        _backfill_knowledge_document_meta(connection)
-        _backfill_rag_chunk_start_sec(connection, limit=100)
-        connection.execute(
-            """
-            CREATE TABLE IF NOT EXISTS knowledge_audit_events (
-              id INTEGER PRIMARY KEY AUTOINCREMENT,
-              occurred_at INTEGER NOT NULL,
-              action TEXT NOT NULL,
-              document_id TEXT,
-              detail_json TEXT,
-              actor TEXT
-            )
-            """
-        )
-        connection.execute(
-            """
-            CREATE INDEX IF NOT EXISTS idx_knowledge_audit_occurred
-              ON knowledge_audit_events(occurred_at DESC)
-            """
-        )
         connection.execute(
             """
             UPDATE jobs

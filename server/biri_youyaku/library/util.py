@@ -1,15 +1,15 @@
-"""Shared helpers for library list/search."""
+"""Shared helpers for library list/search/index."""
 
 from __future__ import annotations
 
 import base64
 import json
+import re
 from typing import Any
 
-from biri_youyaku.config import KNOWLEDGE_SOFT_DELETE_DAYS
-from biri_youyaku.jobs.repo import now_ms
-
-_DAY_MS = 24 * 60 * 60 * 1000
+_TLDR_HEADING_RE = re.compile(r"^##\s+TL;DR\s*$", re.IGNORECASE)
+_HEADING_RE = re.compile(r"^#{1,6}\s+")
+_CJK_CHAR_RE = re.compile(r"([\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff])")
 
 
 class CursorError(ValueError):
@@ -68,22 +68,6 @@ def bvid_exact_match(query: str, stored: str | None) -> bool:
     return bool(q_key) and q_key == s_key
 
 
-def expires_at_ms(deleted_at: int | None) -> int | None:
-    if deleted_at is None:
-        return None
-    return int(deleted_at) + int(KNOWLEDGE_SOFT_DELETE_DAYS) * _DAY_MS
-
-
-def days_left(deleted_at: int | None, *, now: int | None = None) -> int | None:
-    expires = expires_at_ms(deleted_at)
-    if expires is None:
-        return None
-    remaining = expires - int(now if now is not None else now_ms())
-    if remaining <= 0:
-        return 0
-    return (remaining + _DAY_MS - 1) // _DAY_MS
-
-
 def etag_matches(header: str | None, content_hash: str | None) -> bool:
     if not header or not content_hash:
         return False
@@ -97,3 +81,90 @@ def etag_matches(header: str | None, content_hash: str | None) -> bool:
         if token.strip('"') == wanted:
             return True
     return False
+
+
+def normalize_for_fts(text: str | None) -> str:
+    """Space-separate CJK characters so SQLite FTS5 unicode61 indexes them per character."""
+    if not text:
+        return ""
+    return _CJK_CHAR_RE.sub(r" \1 ", text)
+
+
+def extract_tldr(markdown: str) -> str | None:
+    """New format: first blockquote before any heading. Legacy: paragraph after ``## TL;DR``."""
+    body = (markdown or "").replace("\r\n", "\n").replace("\r", "\n")
+    quote = _first_quote_before_heading(body)
+    if quote:
+        return quote
+    return _legacy_tldr_paragraph(body)
+
+
+def _first_quote_before_heading(body: str) -> str | None:
+    for line in body.split("\n"):
+        stripped = line.strip()
+        if not stripped:
+            continue
+        if _HEADING_RE.match(stripped):
+            return None
+        if stripped.startswith(">"):
+            text = stripped.lstrip(">").strip()
+            if text:
+                return text
+    return None
+
+
+def _legacy_tldr_paragraph(body: str) -> str | None:
+    lines = body.split("\n")
+    in_section = False
+    collected: list[str] = []
+    for line in lines:
+        stripped = line.strip()
+        if _TLDR_HEADING_RE.match(stripped):
+            in_section = True
+            continue
+        if not in_section:
+            continue
+        if stripped.startswith("## "):
+            break
+        if stripped:
+            collected.append(stripped)
+        elif collected:
+            break
+    if not collected:
+        return None
+    return " ".join(collected)
+
+
+def cues_from_transcript_json(raw: Any) -> list[dict[str, Any]]:
+    if raw is None or raw == "":
+        return []
+    if isinstance(raw, str):
+        try:
+            items = json.loads(raw)
+        except json.JSONDecodeError:
+            return []
+    elif isinstance(raw, list):
+        items = raw
+    else:
+        return []
+    if not isinstance(items, list):
+        return []
+    cues: list[dict[str, Any]] = []
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        text = str(item.get("raw_text") or item.get("text") or "").strip()
+        if not text:
+            continue
+        cues.append(
+            {
+                "start": float(item.get("start") or 0.0),
+                "end": float(item.get("end") or 0.0),
+                "text": text,
+            }
+        )
+    return cues
+
+
+def transcript_text_from_cues(cues: list[dict[str, Any]]) -> str:
+    return "\n".join(cue["text"] for cue in cues if cue.get("text"))

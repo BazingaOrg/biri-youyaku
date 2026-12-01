@@ -10,15 +10,14 @@ from biri_youyaku.config import (
     CLEANUP_INTERVAL_SECONDS,
     DB_VACUUM_INTERVAL_DAYS,
     JOB_RETENTION_DAYS,
-    KNOWLEDGE_SOFT_DELETE_DAYS,
     ORPHAN_FILE_RETENTION_DAYS,
     STALE_RUNNING_FAIL_HOURS,
     WAL_CHECKPOINT_INTERVAL_HOURS,
     settings,
 )
 from biri_youyaku.db import connect, maintenance_connection
-from biri_youyaku.distill import repo as distill_repo
 from biri_youyaku.jobs import repo
+from biri_youyaku.library.index import delete_job_index
 from biri_youyaku.jobs.model import (
     AUTO_JOB_DELETE_STATUSES,
     Job,
@@ -300,20 +299,8 @@ def cleanup_once_sync() -> dict[str, int]:
         if not is_auto_job_purge_eligible(job):
             continue
         delete_job_files(job)
+        delete_job_index(job.id)
         jobs_removed += repo.delete_job(job.id)
-
-    # D: auto-purge soft-deleted knowledge documents past retention window.
-    knowledge_purged = 0
-    try:
-        from biri_youyaku.knowledge.lifecycle import purge_expired_soft_deleted
-
-        knowledge_purged = purge_expired_soft_deleted(
-            retention_days=KNOWLEDGE_SOFT_DELETE_DAYS
-        )
-        if knowledge_purged:
-            logger.info("Purged %d expired soft-deleted knowledge documents", knowledge_purged)
-    except Exception:
-        logger.exception("knowledge soft-delete auto-purge failed")
 
     if input_removed:
         logger.info("Removed %d expired uploaded inputs", input_removed)
@@ -321,7 +308,6 @@ def cleanup_once_sync() -> dict[str, int]:
     return {
         "audio_removed": audio_removed,
         "jobs_removed": jobs_removed,
-        "knowledge_soft_purged": knowledge_purged,
     }
 
 
@@ -429,43 +415,12 @@ def _scan_upload_orphans(directory: Path, known_paths: set[str], retention_days:
     return removed
 
 
-def _scan_orphan_distill_dirs(directory: Path, retention_days: int) -> int:
-    """删除 directory 下「distill_runs 表无 mid 记录且 mtime 比 retention_days 早」的子目录。
-
-    与 `_scan_orphan_files` 同一套「DB 不引用 + 过了保留期才删」的规则，只是这里
-    校验对象是 `<mid>` 子目录而非单个文件。
-    """
-    if not directory.exists():
-        return 0
-    cutoff_seconds = retention_days * 24 * 60 * 60
-    removed = 0
-    now_seconds = time.time()
-    for entry in directory.iterdir():
-        if not entry.is_dir():
-            continue
-        try:
-            mid = int(entry.name)
-        except ValueError:
-            continue
-        if distill_repo.mid_has_run(mid):
-            continue
-        try:
-            if now_seconds - entry.stat().st_mtime < cutoff_seconds:
-                continue
-            shutil.rmtree(entry)
-            removed += 1
-        except OSError:
-            logger.warning("Failed to remove orphan distill dir %s", entry, exc_info=True)
-    return removed
-
-
 def scan_orphans_once_sync() -> dict[str, int]:
     """文件 → DB 反向校验：DB 不引用的文件清掉。"""
     retry_pending_file_cleanup_once()
     retention = max(0, ORPHAN_FILE_RETENTION_DAYS)
     audio_dir = Path(settings.audio_storage_dir)
     summary_dir = Path(settings.summary_storage_dir)
-    distill_dir = Path(settings.distill_storage_dir)
     upload_dir = Path(settings.upload_storage_dir)
     audio_known = repo.all_audio_paths()
     summary_known = repo.all_summary_paths()
@@ -473,19 +428,16 @@ def scan_orphans_once_sync() -> dict[str, int]:
     audio_orphans += _scan_youtube_work_dirs(audio_dir)
     summary_orphans = _scan_orphan_files(summary_dir, summary_known, retention)
     upload_orphans = _scan_upload_orphans(upload_dir, _all_upload_input_paths(), retention)
-    distill_orphans = _scan_orphan_distill_dirs(distill_dir, retention)
-    if audio_orphans or summary_orphans or distill_orphans or upload_orphans:
+    if audio_orphans or summary_orphans or upload_orphans:
         logger.info(
-            "Removed orphans: audio=%d summary=%d distill=%d upload=%d",
+            "Removed orphans: audio=%d summary=%d upload=%d",
             audio_orphans,
             summary_orphans,
-            distill_orphans,
             upload_orphans,
         )
     return {
         "audio_orphans": audio_orphans,
         "summary_orphans": summary_orphans,
-        "distill_orphans": distill_orphans,
     }
 
 
@@ -590,13 +542,6 @@ async def cleanup_loop() -> None:
             await cleanup_once()
             await fail_stale_running_once()
             await scan_orphans_once()
-            # A3 knowledge reconcile: best-effort register pending completed jobs.
-            try:
-                from biri_youyaku.knowledge import reconcile_once
-
-                reconcile_once(limit=50)
-            except Exception:
-                logger.exception("knowledge reconcile in cleanup_loop failed")
         except Exception:
             logger.exception("Cleanup loop tick failed")
         now = time.monotonic()

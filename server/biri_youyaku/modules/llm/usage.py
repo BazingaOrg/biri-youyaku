@@ -43,9 +43,7 @@ def key_fingerprint(api_key: str) -> str:
     secret = settings.usage_fingerprint_secret
     if not secret:
         secret = hashlib.sha256(
-            f"biri-youyaku usage fingerprint\0{settings.api_token}\0{settings.llm_api_key}".encode(
-                "utf-8"
-            )
+            f"biri-youyaku usage fingerprint\0{settings.llm_api_key}".encode("utf-8")
         ).hexdigest()
     return hmac.new(secret.encode("utf-8"), api_key.encode("utf-8"), hashlib.sha256).hexdigest()
 

@@ -35,7 +35,6 @@ def test_bulk_delete_candidates_filter_the_complete_database(monkeypatch, tmp_pa
     failed = _create_finished_job(
         title="Other", author="Alice", tags=["技术"], status=JobStatus.FAILED
     )
-    _create_finished_job(title="AI distill", author="Alice", tags=["知识"], task_type="distill")
     spaced_author = _create_finished_job(title="Spaced", author=" Alice ", tags=["知识"])
     blank_author = _create_finished_job(title="Blank", author="   ", tags=["知识"])
     unknown_author = _create_finished_job(title="Unknown", author="Placeholder", tags=["知识"])

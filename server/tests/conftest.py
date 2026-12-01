@@ -1,6 +1,7 @@
 """测试夹具的全局配置。"""
 import pytest
 
+from biri_youyaku import db
 from biri_youyaku.rate_limit import limiter
 from biri_youyaku.config import settings
 
@@ -11,12 +12,11 @@ def _isolate_runtime_data(monkeypatch, tmp_path):
         "db_path": "isolated.db",
         "audio_storage_dir": "audio",
         "summary_storage_dir": "summaries",
-        "knowledge_storage_dir": "knowledge",
-        "knowledge_backup_dir": "backups",
-        "distill_storage_dir": "distill",
         "upload_storage_dir": "imports",
     }.items():
         monkeypatch.setattr(settings, field, tmp_path / "runtime" / name)
+    yield
+    db.close_connection()
 
 
 @pytest.fixture(autouse=True)

@@ -25,8 +25,10 @@ export function ImportPanel({onAccepted, onBusyChange}: ImportPanelProps) {
   const [sourceUrl, setSourceUrl] = useState('')
   const [progress, setProgress] = useState<number | null>(null)
   const [checking, setChecking] = useState(false)
+  const [dragging, setDragging] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [capabilityError, setCapabilityError] = useState(false)
+  const dragDepthRef = useRef(0)
   const abortRef = useRef<(() => void) | null>(null)
   const isSubtitle = ['srt', 'vtt'].includes(suffix(file))
   const busy = progress != null || checking
@@ -111,16 +113,45 @@ export function ImportPanel({onAccepted, onBusyChange}: ImportPanelProps) {
   return (
     <section className="rounded-[16px] border border-line bg-panel p-4 shadow-card" aria-label="导入文件">
       <div className="flex flex-wrap items-start gap-3 pr-10">
-        <div className="grid h-9 w-9 shrink-0 place-items-center rounded-[11px] bg-brand-soft text-brand"><FileUp size={18} /></div>
+        <div className="grid h-9 w-9 shrink-0 place-items-center rounded-[11px] bg-brandSoft text-brand"><FileUp size={18} /></div>
         <div className="min-w-0 flex-1">
           <p className="text-sm font-medium">导入音视频或字幕</p>
           <p className="mt-0.5 text-xs leading-5 text-muted">音视频将转写后总结，字幕可直接生成笔记。</p>
         </div>
       </div>
-      <label className="mt-4 flex min-h-28 cursor-pointer flex-col items-center justify-center rounded-[14px] border border-dashed border-line bg-canvas/60 px-4 py-5 text-center transition-colors focus-within:border-brand/60 focus-within:ring-2 focus-within:ring-brand/15 hover:border-brand/50 hover:bg-brand-soft/30">
+      <label
+        onDragEnter={(event) => {
+          event.preventDefault()
+          if (busy) return
+          dragDepthRef.current += 1
+          setDragging(true)
+        }}
+        onDragOver={(event) => {
+          event.preventDefault()
+          if (!busy) event.dataTransfer.dropEffect = 'copy'
+        }}
+        onDragLeave={(event) => {
+          event.preventDefault()
+          dragDepthRef.current = Math.max(0, dragDepthRef.current - 1)
+          if (dragDepthRef.current === 0) setDragging(false)
+        }}
+        onDrop={(event) => {
+          event.preventDefault()
+          dragDepthRef.current = 0
+          setDragging(false)
+          if (busy) return
+          const dropped = event.dataTransfer.files?.[0] ?? null
+          if (dropped) choose(dropped)
+        }}
+        className={`mt-4 flex min-h-28 cursor-pointer flex-col items-center justify-center rounded-[14px] border border-dashed px-4 py-5 text-center transition-colors focus-within:border-brand/60 focus-within:ring-2 focus-within:ring-brand/15 hover:border-brand/50 hover:bg-brandSoft/30 ${
+          dragging ? 'border-brand bg-brandSoft/40 ring-2 ring-brand/20' : 'border-line bg-canvas/60'
+        }`}
+      >
         <input autoFocus type="file" aria-label="选择音视频或字幕文件" accept={accept} disabled={busy} onChange={(event) => choose(event.target.files?.[0] ?? null)} className="sr-only" />
         <span className="grid h-9 w-9 place-items-center rounded-[11px] bg-lift text-muted"><FileUp size={18} /></span>
-        <span className="mt-2 text-sm font-medium text-ink">{file ? '更换文件' : '选择音视频或字幕文件'}</span>
+        <span className="mt-2 text-sm font-medium text-ink">
+          {dragging ? '松开即可导入文件' : file ? '更换文件' : '拖拽或选择音视频、字幕文件'}
+        </span>
         <span className="mt-1 text-xs leading-5 text-muted" title={allowed.map((item) => item.toUpperCase()).join(' · ')}>常见音视频、SRT / VTT 字幕 · 上限 {displaySize(limit)}</span>
       </label>
       {file ? <p className="mt-2 truncate text-xs text-ink" title={file.name}>{file.name} · {displaySize(file.size)}{isSubtitle ? ' · 字幕将直接生成笔记' : ''}</p> : null}

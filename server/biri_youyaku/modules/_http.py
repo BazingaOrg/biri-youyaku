@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import random
 from typing import Any
 
 import httpx
@@ -129,16 +130,18 @@ def _reset_for_tests() -> None:
     _openai_clients.clear()
 
 
+def _is_retryable_status(status_code: int) -> bool:
+    return status_code == 429 or status_code >= 500
+
+
 def request_with_retry_factory(
     *,
     retries: int = 3,
-    base_backoff: float = 1.0,
+    base_backoff: float = 0.5,
 ) -> Any:
     """返回一个 async helper：GET 自动重试 + 指数退避。
 
-    用法：
-        get = request_with_retry_factory()
-        response = await get(client, url, params=...)
+    只重试网络/超时错误以及 429/5xx；4xx（如 B 站风控 412、404）立刻抛出不重试。
     """
 
     async def get(client: httpx.AsyncClient, url: str, **kwargs: Any) -> httpx.Response:
@@ -148,10 +151,15 @@ def request_with_retry_factory(
                 response = await client.get(url, **kwargs)
                 response.raise_for_status()
                 return response
-            except (httpx.HTTPStatusError, httpx.TransportError, httpx.TimeoutException) as exc:
+            except httpx.HTTPStatusError as exc:
+                if not _is_retryable_status(exc.response.status_code):
+                    raise
                 last_exc = exc
-                if attempt < retries - 1:
-                    await asyncio.sleep(base_backoff * (2 ** attempt - 1) if attempt > 0 else 0)
+            except (httpx.TransportError, httpx.TimeoutException) as exc:
+                last_exc = exc
+            if attempt < retries - 1 and base_backoff > 0:
+                delay = base_backoff * (2 ** attempt) + random.uniform(0, 0.2 * base_backoff)
+                await asyncio.sleep(delay)
         assert last_exc is not None
         raise last_exc
 
@@ -159,4 +167,4 @@ def request_with_retry_factory(
 
 
 # 一个全局 helper，所有模块都用同一个 get 重试策略
-bili_get = request_with_retry_factory(retries=3, base_backoff=1.0)
+bili_get = request_with_retry_factory(retries=3, base_backoff=0.5)

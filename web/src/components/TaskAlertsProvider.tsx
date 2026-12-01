@@ -3,12 +3,15 @@ import type {ReactNode} from 'react'
 import {listJobs} from '../lib/api'
 import {isRunning} from '../lib/jobStatus'
 import {createTaskAlertsRefresher, taskAlertRefreshDelay} from '../lib/taskAlerts'
-import {TaskAlertsContext} from '../hooks/useTaskAlerts'
-import type {TaskAlertsContextValue} from '../hooks/useTaskAlerts'
+import {
+  TaskAlertsActionsContext,
+  TaskAlertsStateContext,
+  type TaskAlertsState,
+} from '../hooks/useTaskAlerts'
 
 export function TaskAlertsProvider({children}: {children: ReactNode}) {
-  const [running, setRunning] = useState<TaskAlertsContextValue['running']>([])
-  const [failed, setFailed] = useState<TaskAlertsContextValue['failed']>([])
+  const [running, setRunning] = useState<TaskAlertsState['running']>([])
+  const [failed, setFailed] = useState<TaskAlertsState['failed']>([])
   const [refresher] = useState(() => createTaskAlertsRefresher({
     loadJobs: listJobs,
     isRunning,
@@ -42,9 +45,19 @@ export function TaskAlertsProvider({children}: {children: ReactNode}) {
     }
   }, [hasRunning, refresh, refresher])
 
-  const value = useMemo(
-    () => ({running, failed, badge: running.length + failed.length, refresh: refresher.invalidate}),
-    [failed, refresher, running],
+  const stateValue = useMemo<TaskAlertsState>(
+    () => ({running, failed, badge: running.length + failed.length}),
+    [failed, running],
   )
-  return <TaskAlertsContext.Provider value={value}>{children}</TaskAlertsContext.Provider>
+  const actionsValue = useMemo(
+    () => ({refresh: refresher.invalidate}),
+    [refresher],
+  )
+  return (
+    <TaskAlertsActionsContext.Provider value={actionsValue}>
+      <TaskAlertsStateContext.Provider value={stateValue}>
+        {children}
+      </TaskAlertsStateContext.Provider>
+    </TaskAlertsActionsContext.Provider>
+  )
 }

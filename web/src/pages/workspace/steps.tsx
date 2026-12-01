@@ -5,8 +5,30 @@ import {LazyMarkdown} from '../../components/LazyMarkdown'
 import {formatDuration} from '../../lib/format'
 import {sourceLabel} from '../../lib/sourceUrl'
 
-/** status → 步骤索引（识别 / 字幕 / 总结 / 邮件）。终态映射到 0 让失败卡片继续在 0 上展示。 */
-export function statusToStepIndex(status: JobStatus): number {
+function stageToStepIndex(stage?: string): number {
+  switch ((stage || '').toUpperCase()) {
+    case 'FETCHING_META':
+    case 'META':
+      return 0
+    case 'DOWNLOADING_AUDIO':
+    case 'DOWNLOAD':
+    case 'TRANSCRIBING':
+    case 'TRANSCRIBE':
+    case 'TRANSCRIPT_READY':
+      return 1
+    case 'SUMMARIZING':
+    case 'SUMMARIZE':
+      return 2
+    case 'EMAILING':
+    case 'EMAIL':
+      return 3
+    default:
+      return 0
+  }
+}
+
+/** status → 步骤索引（识别 / 字幕 / 总结 / 邮件）。FAILED 优先按 error_stage 定位失败步骤。 */
+export function statusToStepIndex(status: JobStatus, errorStage?: string): number {
   switch (status) {
     case 'PENDING':
     case 'FETCHING_META':
@@ -22,6 +44,7 @@ export function statusToStepIndex(status: JobStatus): number {
     case 'COMPLETED':
       return 4
     case 'FAILED':
+      return stageToStepIndex(errorStage)
     case 'CANCELED':
       return 0
     default:
@@ -42,8 +65,10 @@ function pickStepState(idx: number, currentIdx: number, status: JobStatus): Step
 
 export function buildSteps(job: Job, emailConfigured: boolean): StepDef[] {
   const status = job.status
-  const currentIdx = statusToStepIndex(status)
   const emailEnabled = emailConfigured && job.options.email_enabled
+  const rawIdx = statusToStepIndex(status, job.error_stage)
+  const maxIdx = emailEnabled ? 3 : 2
+  const currentIdx = status === 'FAILED' ? Math.min(rawIdx, maxIdx) : rawIdx
   const indices = emailEnabled ? [0, 1, 2, 3] : [0, 1, 2]
   const labels: Record<number, string> = {
     0: '识别视频',
@@ -55,6 +80,7 @@ export function buildSteps(job: Job, emailConfigured: boolean): StepDef[] {
     key: String(idx),
     label: labels[idx],
     state: pickStepState(idx, currentIdx, status),
+    naturalHeight: idx === 2 && status === 'SUMMARIZING',
     render: () => renderStep(idx, job),
   }))
 }

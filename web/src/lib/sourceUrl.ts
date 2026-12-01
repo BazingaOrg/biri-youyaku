@@ -5,23 +5,43 @@ export interface RecognizedSource {
   canonicalUrl: string
 }
 
-function parsedUrl(value: string): URL | null {
+const KEEP_BILI_QUERY_KEYS = new Set(['p', 't', 'start_progress'])
+const TRAILING_PUNCT_RE = /[。，、；：！？""''）)】」』》>,.;:!?]+$/u
+const BVID_RE = /BV[0-9A-Za-z]{10}/i
+const BARE_BILI_ID_RE = /^(?:BV[0-9A-Za-z]{10}|av[0-9]+)$/i
+
+export function extractBvid(value: string): string | null {
+  const match = value.match(BVID_RE)
+  return match ? match[0] : null
+}
+
+function normalizeBiliUrl(url: URL): string {
+  const normalized = new URL(url.toString())
+  const kept: Array<[string, string]> = []
+  normalized.searchParams.forEach((v, k) => {
+    if (KEEP_BILI_QUERY_KEYS.has(k.toLowerCase())) {
+      kept.push([k, v])
+    }
+  })
+  normalized.search = ''
+  for (const [k, v] of kept) {
+    normalized.searchParams.append(k, v)
+  }
+  normalized.hash = ''
+  return normalized.toString()
+}
+
+function recognizeUrlCandidate(raw: string): RecognizedSource | null {
+  let url: URL
   try {
-    const candidate = value.trim().match(/https?:\/\/[^\s]+/i)?.[0] ?? value.trim()
-    const url = new URL(candidate.replace(/[)，、】【】》>]+$/u, ''))
-    if (url.protocol !== 'https:' && url.protocol !== 'http:') return null
-    return url
+    url = new URL(raw.replace(TRAILING_PUNCT_RE, ''))
   } catch {
     return null
   }
-}
-
-export function recognizeSourceUrl(value: string): RecognizedSource | null {
-  const url = parsedUrl(value)
-  if (!url) return null
+  if (url.protocol !== 'https:' && url.protocol !== 'http:') return null
   const host = url.hostname.toLowerCase().replace(/^www\./, '')
   if (host === 'bilibili.com' || host === 'm.bilibili.com' || host === 'b23.tv' || host === 'b.23.tv') {
-    return {provider: 'bilibili', canonicalUrl: url.toString()}
+    return {provider: 'bilibili', canonicalUrl: normalizeBiliUrl(url)}
   }
   const youtubeId =
     host === 'youtu.be'
@@ -31,6 +51,20 @@ export function recognizeSourceUrl(value: string): RecognizedSource | null {
         : null
   if (youtubeId && /^[A-Za-z0-9_-]{11}$/.test(youtubeId)) {
     return {provider: 'youtube', canonicalUrl: `https://www.youtube.com/watch?v=${youtubeId}`}
+  }
+  return null
+}
+
+export function recognizeSourceUrl(value: string): RecognizedSource | null {
+  const trimmed = value.trim()
+  if (!trimmed) return null
+  const matches = trimmed.match(/https?:\/\/[^\s）)\]】」』]+/gi) ?? []
+  for (const raw of matches) {
+    const recognized = recognizeUrlCandidate(raw)
+    if (recognized) return recognized
+  }
+  if (BARE_BILI_ID_RE.test(trimmed)) {
+    return {provider: 'bilibili', canonicalUrl: `https://www.bilibili.com/video/${trimmed}`}
   }
   return null
 }

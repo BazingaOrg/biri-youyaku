@@ -18,8 +18,7 @@ Paste a Bilibili or YouTube video link, or import media and UTF-8 SRT/VTT files,
 - **Focused reading**: Markdown notes and a transcript with timestamps that jump back into the video.
 - **Any LLM**: any OpenAI-compatible endpoint (DeepSeek by default; OpenAI / Gemini / local ollama all work).
 - **Browse by uploader**: list an uploader's whole catalog, see which are summarized, one-click the rest.
-- **Uploader corpus distillation** (experimental, hidden by default): scrape an uploader's video transcripts, extract viewpoints with LLM, and compile them into a persona corpus; set `VITE_DISTILL_ENABLED=true` in `web/.env` and rebuild to show the entry on the uploader page.
-- **Knowledge base with purpose-specific search**: completed summaries register automatically; history locates jobs by title, uploader, BV ID, or tag, while local FTS searches summary and transcript content.
+- **History & full-text search**: completed summaries are indexed in local SQLite FTS5, searchable by title, uploader, BV ID, summary body, and transcript text.
 - **Dedup to save tokens**: reuse results by source identity, distinguishing Bilibili parts and hashing imported files.
 - **Per-job fixes**: resummarize (reuse existing transcript), force re-transcription (ignore existing transcript/subtitles and redo ASR), resend email for a failed job.
 - **Local-first**: all data stays local, no telemetry; optional email delivery and optional API-token auth.
@@ -127,21 +126,17 @@ Combined with local ASR below, this is fully offline (except fetching from Bilib
 flowchart LR
     user([Browser]) -->|paste BV link| web[Vite + React]
     web -->|REST + SSE| api[FastAPI]
-    web -->|UP/distill/history/knowledge| api
+    web -->|UP/history/search| api
     api --> ytdlp[yt-dlp<br/>subtitles/audio]
     ytdlp -->|has subtitles| llm
     ytdlp -->|no subtitles| asr[local ASR<br/>SenseVoice / Parakeet]
     asr --> llm[LLM<br/>OpenAI-compatible]
-    api --> distill[distill<br/>video transcripts → corpus]
-    distill --> llm
     llm -->|streamed chunks| api
-    api --> db[(SQLite)]
-    api --> knowledge[knowledge<br/>FTS search]
+    api --> db[(SQLite + FTS5)]
     api -. optional .-> mail[Cloudflare Worker → Resend]
 ```
 
 > All data stays local (`server/data/`); nothing is reported to third parties besides the LLM endpoint and Bilibili. No telemetry.
-> Knowledge backup and related knobs: [`CONFIG.md`](CONFIG.md).
 
 ## 📦 Deploy & docs
 

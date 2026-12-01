@@ -12,7 +12,6 @@ interface OmniBarProps {
   busy?: boolean
   hint?: boolean
   onRead?: (documentId: string) => void
-  onRestore?: (documentId: string) => void
   onGenerate?: () => void
   onClear?: () => void
   sourceState?: 'idle' | 'resolving' | 'error'
@@ -28,7 +27,6 @@ export function OmniBar({
   busy = false,
   hint = true,
   onRead,
-  onRestore,
   onGenerate,
   onClear,
   sourceState = 'idle',
@@ -36,7 +34,9 @@ export function OmniBar({
   trailing,
 }: OmniBarProps) {
   const isLink = action.kind !== 'text'
+  const resolving = isLink && sourceState === 'resolving'
   const showGenerate = action.primary === 'generate'
+  const showSearchSubmit = !isLink && Boolean(value.trim())
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
@@ -54,6 +54,7 @@ export function OmniBar({
 
   const handleSubmit = (event: FormEvent) => {
     event.preventDefault()
+    if (resolving) return
     onSubmit()
   }
 
@@ -62,7 +63,7 @@ export function OmniBar({
       <label htmlFor="omni" className="sr-only">
         粘贴视频链接或搜索笔记
       </label>
-      <div className="flex min-h-14 items-center gap-2 rounded-[18px] border border-line bg-panel py-1.5 pl-4 pr-1.5 shadow-card focus-within:border-brand/40">
+      <div className="flex min-h-14 items-center gap-2 rounded-[18px] border border-line bg-panel py-1.5 pl-4 pr-1.5 shadow-card focus-within:border-brand/40 focus-within:ring-2 focus-within:ring-brand/25">
         <span className="flex text-muted/70" aria-hidden>
           {isLink ? <Link size={20} /> : <Search size={20} />}
         </span>
@@ -91,41 +92,31 @@ export function OmniBar({
           </button>
         ) : null}
         {trailing}
+        {showSearchSubmit ? (
+          <Button type="submit" variant="secondary" size="sm" className="!min-h-10 shrink-0" disabled={busy}>
+            搜索
+          </Button>
+        ) : null}
         {showGenerate ? (
           <Button
             type="submit"
             variant="primary"
             className="hidden shrink-0 sm:inline-flex"
-            disabled={busy}
+            disabled={busy || resolving}
           >
             {activeJobId ? '查看任务' : '生成笔记'}
           </Button>
         ) : null}
       </div>
-      {action.kind === 'trashed' && action.trashed ? (
-        <div className="mt-2.5 flex flex-wrap items-center gap-3 rounded-[14px] border border-line bg-panel px-4 py-3.5">
-          <div className="min-w-0 flex-1 basis-[260px]">
-            <p className="text-xs text-muted">
-              这个视频的笔记在最近删除里
-              {action.trashed.daysLeft != null ? ` · ${action.trashed.daysLeft} 天后永久删除` : ''}
-            </p>
-            <p className="font-semibold break-words">{action.trashed.title}</p>
-          </div>
-          <div className="flex flex-wrap gap-2">
-            <Button variant="secondary" onClick={onGenerate} disabled={busy}>
-              重新生成
-            </Button>
-            <Button
-              variant="primary"
-              onClick={() => action.trashed && onRestore?.(action.trashed.documentId)}
-              disabled={busy}
-            >
-              恢复笔记
-            </Button>
-          </div>
+      {resolving ? (
+        <div
+          className="mt-2.5 flex items-center gap-2 rounded-[14px] border border-line bg-panel px-4 py-3.5 text-sm text-muted"
+          aria-live="polite"
+        >
+          正在检查已有笔记…
         </div>
       ) : null}
-      {action.kind === 'existing' && action.existing ? (
+      {!resolving && action.kind === 'existing' && action.existing ? (
         <div className="mt-2.5 flex flex-wrap items-center gap-3 rounded-[14px] border border-line bg-panel px-4 py-3.5">
           <div className="min-w-0 flex-1 basis-[260px]">
             <p className="text-xs text-muted">
@@ -144,20 +135,19 @@ export function OmniBar({
           </div>
         </div>
       ) : null}
-      {action.kind === 'new-link' ? (
+      {!resolving && action.kind === 'new-link' ? (
         <div className="mt-2.5 flex flex-wrap items-center gap-3 rounded-[14px] border border-line bg-panel px-4 py-3.5">
           <div className="min-w-0 flex-1 basis-[260px]">
             <p className="text-xs text-muted">识别到支持的视频来源</p>
             <p className="font-semibold break-words">{activeJobId ? '这条内容正在处理，可以查看任务进度' : '生成后会出现在列表顶部，可以离开页面'}</p>
           </div>
           <div className="flex w-full sm:hidden">
-            <Button type="submit" variant="primary" className="ml-auto" disabled={busy}>
+            <Button type="submit" variant="primary" className="ml-auto" disabled={busy || resolving}>
               {activeJobId ? '查看任务' : '生成笔记'}
             </Button>
           </div>
         </div>
       ) : null}
-      {isLink && sourceState === 'resolving' ? <p className="mt-2 px-1 text-xs text-muted" aria-live="polite">正在检查来源与已有笔记…</p> : null}
       {isLink && sourceState === 'error' ? <p className="mt-2 px-1 text-xs text-warning" aria-live="polite">暂时无法检查已有内容；提交时服务端会再次确认。</p> : null}
       {hint && !value ? (
         <p className="mt-2 flex items-baseline justify-between gap-3 px-1 text-[13px] text-muted">

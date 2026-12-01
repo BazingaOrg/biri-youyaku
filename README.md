@@ -18,8 +18,7 @@
 - **多视图总结**：Markdown 笔记 / 字幕原文（点时间戳跳回视频）。
 - **任意 LLM**：任何 OpenAI 兼容接口（默认 DeepSeek，OpenAI / Gemini / 本地 ollama 等都行）。
 - **按 UP 主浏览**：列出某 UP 全部投稿、标记已/未总结、未总结一键补。
-- **UP 主蒸馏语料**（实验性，默认隐藏）：抓取某 UP 的投稿字幕，LLM 提取观点后编译成一份人设语料（corpus）；`web/.env` 设 `VITE_DISTILL_ENABLED=true` 后重建即可在 UP 页显示入口。
-- **个人知识库与分工检索**：总结完成后自动登记；历史页按标题、UP 主、BV 号或标签定位任务，知识库用本地 FTS 检索总结与转写正文。
+- **历史总结与全文检索**：总结完成后自动建本地 SQLite FTS5 索引，支持按标题、UP 主、BV 号、总结正文与字幕原文搜索。
 - **去重省钱**：按来源内容身份复用结果，B 站区分分 P，文件按内容哈希识别。
 - **单任务补救**：重新总结（复用已有字幕）、强制重新转写（忽略已有字幕/转写重新走 ASR）、失败任务重发邮件。
 - **本地优先**：数据全落本地、无遥测；可选邮件推送、可选 API Token 鉴权。
@@ -127,22 +126,18 @@ LLM_BASE_URL_ALLOWED_HOSTS=   # 仅本地留空；公网部署不要放开白名
 flowchart LR
     user([浏览器]) -->|链接或上传文件| web[Vite + React]
     web -->|REST + SSE| api[FastAPI]
-    web -->|UP/蒸馏/历史/知识库| api
+    web -->|UP/历史/搜索| api
     api --> sources[来源适配<br/>B 站 / YouTube / 文件]
     sources --> ytdlp[yt-dlp / ffmpeg<br/>获取字幕和音频]
     ytdlp -->|有字幕| llm
     ytdlp -->|无字幕| asr[本地 ASR<br/>SenseVoice / Parakeet]
     asr --> llm[LLM<br/>OpenAI 兼容]
-    api --> distill[蒸馏 distill<br/>投稿字幕 → 语料]
-    distill --> llm
     llm -->|流式 chunk| api
-    api --> db[(SQLite)]
-    api --> knowledge[知识库<br/>FTS 搜索]
+    api --> db[(SQLite + FTS5)]
     api -. 可选 .-> mail[Cloudflare Worker → Resend]
 ```
 
 > 数据全部落在本地（`server/data/`）；除主动调用的 LLM 接口和 B 站外，不向任何第三方上报，无遥测、无统计。
-> 知识库备份等细节见 [`CONFIG.md`](CONFIG.md)。
 
 ## 📦 部署与文档
 

@@ -17,7 +17,7 @@ export function AppShell({children}: AppShellProps) {
     location === '/' ||
     location.startsWith('/search') ||
     location.startsWith('/doc') ||
-    location === '/trash'
+    location.startsWith('/up/')
   const tasksOn = location.startsWith('/tasks') || location.startsWith('/jobs')
 
   return (

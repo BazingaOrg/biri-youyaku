@@ -7,9 +7,7 @@ from biri_youyaku import app as app_module
 
 
 @pytest.mark.asyncio
-async def test_lifespan_shuts_down_distill_before_runner_maintenance_and_http(
-    monkeypatch
-):
+async def test_lifespan_shuts_down_runner_maintenance_and_http(monkeypatch):
     unfinished_jobs = {}
     events = []
 
@@ -25,45 +23,34 @@ async def test_lifespan_shuts_down_distill_before_runner_maintenance_and_http(
         app_module.runner, "begin_shutdown", lambda: events.append("runner.begin_shutdown"), raising=False
     )
     monkeypatch.setattr(app_module.runner, "recover_unfinished_jobs", lambda: None)
-    monkeypatch.setattr(
-        app_module.distill_orchestrator, "prepare_startup", lambda: events.append("distill.prepare")
-    )
-    monkeypatch.setattr(
-        app_module.distill_orchestrator,
-        "begin_shutdown",
-        lambda: events.append("distill.begin_shutdown"),
-    )
-
-    async def distill_shutdown():
-        events.append("distill.shutdown")
 
     async def runner_shutdown():
         events.append("runner.shutdown")
         return unfinished_jobs
 
-    monkeypatch.setattr(app_module.distill_orchestrator, "shutdown", distill_shutdown)
     monkeypatch.setattr(app_module.runner, "shutdown", runner_shutdown)
     monkeypatch.setattr(app_module, "cleanup_loop", lambda: _until_cancelled(events, "maintenance"))
     monkeypatch.setattr(app_module, "_warmup_asr", lambda: _until_cancelled(events, "warmup"))
+    monkeypatch.setattr(app_module, "_backfill_fts_indexes", lambda: _until_cancelled(events, "backfill"))
 
     async def close_http():
         events.append("http.close")
 
     monkeypatch.setattr(app_module, "aclose_all", close_http)
+    monkeypatch.setattr(app_module, "close_all_connections", lambda: events.append("db.close"))
 
     async with app_module.lifespan(FastAPI()):
         events.append("body")
         await asyncio.sleep(0)
 
-    assert events[:3] == ["runner.prepare", "distill.prepare", "body"]
-    assert events[3:7] == [
+    assert events[:4] == [
+        "runner.prepare",
+        "body",
         "runner.begin_shutdown",
-        "distill.begin_shutdown",
-        "distill.shutdown",
         "runner.shutdown",
     ]
-    assert {"maintenance", "warmup"}.issubset(events[7:])
-    assert events[-1] == "http.close"
+    assert {"maintenance", "warmup", "backfill"}.issubset(events[4:])
+    assert events[-2:] == ["http.close", "db.close"]
 
 
 @pytest.mark.asyncio
@@ -81,9 +68,6 @@ async def test_lifespan_closes_http_once_after_unfinished_job_completes(monkeypa
     monkeypatch.setattr(app_module.runner, "prepare_startup", lambda: None)
     monkeypatch.setattr(app_module.runner, "begin_shutdown", lambda: None)
     monkeypatch.setattr(app_module.runner, "recover_unfinished_jobs", lambda: None)
-    monkeypatch.setattr(app_module.distill_orchestrator, "prepare_startup", lambda: None)
-    monkeypatch.setattr(app_module.distill_orchestrator, "begin_shutdown", lambda: None)
-    monkeypatch.setattr(app_module.distill_orchestrator, "shutdown", _done)
 
     async def runner_shutdown():
         return {"job-1": "TRANSCRIBING"}
@@ -95,6 +79,7 @@ async def test_lifespan_closes_http_once_after_unfinished_job_completes(monkeypa
     monkeypatch.setattr(app_module.runner, "await_job_completion", await_completion)
     monkeypatch.setattr(app_module, "cleanup_loop", lambda: _until_cancelled([], "maintenance"))
     monkeypatch.setattr(app_module, "_warmup_asr", lambda: _until_cancelled([], "warmup"))
+    monkeypatch.setattr(app_module, "_backfill_fts_indexes", lambda: _until_cancelled([], "backfill"))
 
     async def close_http():
         closed.append(True)
@@ -131,9 +116,6 @@ async def test_old_deferred_close_does_not_close_a_new_lifespan_client(monkeypat
     monkeypatch.setattr(app_module.runner, "begin_shutdown", lambda: None)
     monkeypatch.setattr(app_module.runner, "recover_unfinished_jobs", lambda: None)
     monkeypatch.setattr(app_module.runner, "has_active_task", lambda job_id: False)
-    monkeypatch.setattr(app_module.distill_orchestrator, "prepare_startup", lambda: None)
-    monkeypatch.setattr(app_module.distill_orchestrator, "begin_shutdown", lambda: None)
-    monkeypatch.setattr(app_module.distill_orchestrator, "shutdown", _done)
 
     async def runner_shutdown():
         return next(shutdown_results)
@@ -145,6 +127,7 @@ async def test_old_deferred_close_does_not_close_a_new_lifespan_client(monkeypat
     monkeypatch.setattr(app_module.runner, "await_job_completion", await_completion)
     monkeypatch.setattr(app_module, "cleanup_loop", lambda: _until_cancelled([], "maintenance"))
     monkeypatch.setattr(app_module, "_warmup_asr", lambda: _until_cancelled([], "warmup"))
+    monkeypatch.setattr(app_module, "_backfill_fts_indexes", lambda: _until_cancelled([], "backfill"))
 
     async def close_http():
         closed.append(True)

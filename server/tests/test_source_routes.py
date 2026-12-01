@@ -8,8 +8,7 @@ import pytest
 from biri_youyaku import db
 from biri_youyaku.jobs import repo, runner
 from biri_youyaku.jobs.model import JobStatus
-from biri_youyaku.knowledge import lifecycle
-from biri_youyaku.library.repo import get_document_content, list_library
+from biri_youyaku.library.repo import delete_document, get_document_content, list_library
 from biri_youyaku.library.search import search_library
 from biri_youyaku.routes import jobs, sources
 from biri_youyaku.sources.model import MediaMeta
@@ -25,7 +24,6 @@ def source_app(monkeypatch, tmp_path):
         "upload_storage_dir": tmp_path / "imports",
         "audio_storage_dir": tmp_path / "audio",
         "summary_storage_dir": tmp_path / "summaries",
-        "knowledge_storage_dir": tmp_path / "knowledge",
         "upload_min_free_bytes": 0,
         "upload_max_bytes": 1024,
         "upload_storage_max_bytes": 4096,
@@ -92,12 +90,10 @@ async def test_subtitle_import_to_readable_searchable_document(source_app, monke
             row = payload["jobs"][0] if "jobs" in payload else payload["job"]
             assert row["read_id"] == document_id
         assert len(list(db.settings.upload_storage_dir.iterdir())) == 1
-        lifecycle.soft_delete(document_id)
-        assert (await client.get("/v1/jobs")).json()["jobs"][0]["read_id"] is None
+        assert delete_document(document_id) is True
+        assert (await client.get("/v1/jobs")).json()["jobs"] == []
         assert repo.find_reusable_source("upload", job.source_id, "") is None
-        lifecycle.purge_permanent(document_id, confirm_title="Lecture")
         assert not Path(job.input_path).exists()
-        assert repo.get_job(job.id).input_path is None
 
 
 @pytest.mark.asyncio

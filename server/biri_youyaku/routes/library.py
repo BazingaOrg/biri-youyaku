@@ -1,4 +1,4 @@
-"""Library list / search / reading / trash (v2)."""
+"""Library list / search / reading / delete (single-source-of-truth over jobs + FTS5)."""
 
 from __future__ import annotations
 
@@ -8,7 +8,12 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from fastapi.responses import JSONResponse
 
 from biri_youyaku.auth import require_token
-from biri_youyaku.library.repo import LibraryError, get_document_content, list_library, list_trash
+from biri_youyaku.library.repo import (
+    LibraryError,
+    delete_document,
+    get_document_content,
+    list_library,
+)
 from biri_youyaku.library.search import SearchError, search_library
 from biri_youyaku.library.util import etag_matches
 
@@ -20,7 +25,7 @@ def _http(exc: LibraryError | SearchError) -> HTTPException:
 
 
 @router.get("/library")
-async def library_list(
+def library_list(
     cursor: str | None = Query(default=None),
     up: str | None = Query(default=None),
     tag: str | None = Query(default=None),
@@ -33,7 +38,7 @@ async def library_list(
 
 
 @router.get("/library/search")
-async def library_search(
+def library_search(
     q: str = Query(default=""),
     scope: str = Query(default="all"),
     cursor: str | None = Query(default=None),
@@ -45,13 +50,8 @@ async def library_search(
         raise _http(exc) from exc
 
 
-@router.get("/library/trash")
-async def library_trash() -> dict[str, Any]:
-    return list_trash()
-
-
 @router.get("/library/documents/{document_id}/content")
-async def library_document_content(
+def library_document_content(
     document_id: str,
     request: Request,
 ) -> Any:
@@ -60,8 +60,19 @@ async def library_document_content(
         raise HTTPException(status_code=404, detail="文档不存在")
     content_hash = payload.pop("content_hash", None)
     document = payload.get("document") if isinstance(payload.get("document"), dict) else {}
-    token = f"{content_hash or '-'}|{document.get('deleted_at') or 0}|{document.get('updated_at') or 0}"
+    token = f"{content_hash or '-'}|{document.get('updated_at') or 0}"
     headers = {"ETag": f'"{token}"'}
     if etag_matches(request.headers.get("if-none-match"), token):
         return Response(status_code=304, headers=headers)
     return JSONResponse(content=payload, headers=headers)
+
+
+@router.delete("/library/documents/{document_id}")
+def library_delete_document(document_id: str) -> dict[str, Any]:
+    try:
+        deleted = delete_document(document_id)
+    except LibraryError as exc:
+        raise _http(exc) from exc
+    if not deleted:
+        raise HTTPException(status_code=404, detail="文档不存在")
+    return {"ok": True}

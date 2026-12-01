@@ -3,8 +3,7 @@ import {useOmniComposer} from '../hooks/useOmniComposer'
 import {OmniBar} from './OmniBar'
 import {ImportPanel} from './ImportPanel'
 import {useToast} from './ToastProvider'
-import {useTaskAlerts} from '../hooks/useTaskAlerts'
-import {writeActive} from '../lib/activeJob'
+import {useRefreshTaskAlerts} from '../hooks/useTaskAlerts'
 import {FileUp, X} from 'lucide-react'
 import {useEffect, useRef, useState} from 'react'
 import {Button} from './Button'
@@ -14,7 +13,7 @@ import {createdNoteId, creationMessage} from '../lib/jobCreation'
 export function BrowseOmni() {
   const [pathname, navigate] = useLocation()
   const toast = useToast()
-  const {refresh: refreshTaskAlerts} = useTaskAlerts()
+  const refreshTaskAlerts = useRefreshTaskAlerts()
   const params = new URLSearchParams(useSearch())
   const searching = pathname === '/search'
   const omni = useOmniComposer(searching ? params.get('q') ?? '' : params.get('paste') ?? '')
@@ -46,7 +45,7 @@ export function BrowseOmni() {
       <OmniBar
         value={omni.value}
         onChange={omni.setValue}
-        onClear={searching ? () => navigate('/') : undefined}
+        onClear={searching ? () => document.getElementById('omni')?.focus() : undefined}
         onSubmit={() => void omni.submit()}
         action={omni.action}
         busy={omni.busy}
@@ -55,7 +54,6 @@ export function BrowseOmni() {
         hint={!searching}
         onGenerate={() => void omni.generate(true)}
         onRead={(id) => navigate(`/doc/${id}`)}
-        onRestore={(id) => void omni.restore(id)}
         trailing={pathname === '/' ? (
           <Button
             ref={importTriggerRef}
@@ -86,7 +84,6 @@ export function BrowseOmni() {
               navigate(docHref(readId, {from: 'task'}))
               return
             }
-            writeActive({jobId, url: 'upload://local'})
             void refreshTaskAlerts()
             navigate(`/jobs/${jobId}`)
           }} />

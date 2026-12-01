@@ -1,4 +1,4 @@
-"""Atomic text file writes shared by summary / distill storage."""
+"""Atomic text file writes for summary storage."""
 
 from __future__ import annotations
 

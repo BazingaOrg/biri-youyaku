@@ -193,13 +193,15 @@ def _spawn(job_id: str, coro_factory) -> None:
 async def await_job_completion(job_id: str) -> JobStatus:
     """等到 job 进入终态（COMPLETED/FAILED/CANCELED）再返回其状态。
 
-    先查 DB：如果已经是终态就直接返回——兜住「调用方开始等之前 job 就已经跑完」和
-    「job 复用已完成」两种竞态，不需要挂 future。否则挂一个 future，由 `_spawn` 的
+    先查 DB：如果已经是终态就直接返回；如果没有在跑的 task 也直接返回当前 DB 状态
+    （避免对已失联/未启动的 job 永久挂起）。否则挂一个 future，由 `_spawn` 的
     done_callback 在 task 结束时唯一解析。
     """
     job = repo.get_job(job_id)
     if job is not None and job.status in TERMINAL_JOB_STATUSES:
         return job.status
+    if not has_active_task(job_id):
+        return job.status if job is not None else JobStatus.FAILED
     fut = _completion.get(job_id)
     if fut is None or fut.cancelled():
         # This block has no await, so replacement is atomic with respect to the
@@ -297,8 +299,6 @@ async def shutdown() -> dict[str, str]:
 
 def recover_unfinished_jobs() -> None:
     for job in repo.list_recoverable_jobs():
-        if job.options.task_type == "distill":
-            continue
         logger.info("Recovering unfinished job %s from %s", job.id, job.status.value)
         if job.status in {JobStatus.PENDING, JobStatus.FETCHING_META, JobStatus.DOWNLOADING_AUDIO}:
             start_job(job.id)
@@ -319,8 +319,6 @@ def recover_unfinished_jobs() -> None:
     # 字幕已就绪但还没总结的任务：重启时自动续跑（正常流程已服务端自动续，这里兜底
     # 历史遗留 / 上传字幕 等停在 TRANSCRIPT_READY 的任务，确保总结/邮件不丢）。
     for job in repo.list_jobs_by_status({JobStatus.TRANSCRIPT_READY}):
-        if job.options.task_type == "distill":
-            continue
         logger.info("Recovering TRANSCRIPT_READY job %s → 自动续跑总结", job.id)
         # 老任务可能记着已停用的供应商快照（如 kimi + Moonshot base_url），配当前 key 会
         # 401。续跑前把 LLM 供应商刷成当前默认值，其它选项（语言 / 邮件等）保留。
@@ -366,7 +364,6 @@ async def _job_lifecycle(job_id: str, initial_stage: JobStatus):
             await transition(job_id, JobStatus.CANCELED)
         else:
             logger.warning("Job %s was cancelled without a user cancellation request", job_id)
-        _registry.llm_api_keys.pop(job_id, None)
     except Exception as exc:
         logger.exception("Job %s failed at %s", job_id, stage.value)
         domain_error_code = getattr(exc, "error_code", None)
@@ -383,9 +380,9 @@ async def _job_lifecycle(job_id: str, initial_stage: JobStatus):
             message=str(exc),
             error_code=error_code,
         )
-        _registry.llm_api_keys.pop(job_id, None)
     finally:
         _registry.cancel_requested.discard(job_id)
+        _registry.llm_api_keys.pop(job_id, None)
         _registry.stage_started_at.pop(job_id, None)
 
 
@@ -529,14 +526,6 @@ async def run_until_transcript(job_id: str) -> None:
             if (video_meta.has_subtitle and not fresh_job.options.force_asr)
             else "asr",
         )
-        if fresh_job.options.task_type == "distill":
-            # 蒸馏用的 job（作者语料抓转写）只需要 transcript，到这里就该收尾——
-            # 不总结、不发邮件。复用 COMPLETED 而非新增终态，和上面
-            # task_type=="audio" 提前收尾的写法保持一致（最小改动）；distill
-            # orchestrator 靠 job.transcript 非空 + status==COMPLETED 判定「转写可用」。
-            await transition(job_id, JobStatus.COMPLETED)
-            clear_job_state(job_id)
-            return
         # 自动续跑：拿到字幕后服务端**直接**进入总结，不依赖前端 /resume。
         # 否则用户一关浏览器，任务就永远停在 TRANSCRIPT_READY，总结和邮件都不会发生。
         await _do_summarize(job_id, stage)
@@ -602,13 +591,13 @@ async def _do_summarize(job_id: str, stage: _RunStage) -> None:
         email_error=email_error,
         tags=fresh_job.tags,
     )
-    # A3 knowledge registry: best-effort; never fail the job on register errors.
+    # 轻量 FTS5 索引：best-effort，不阻塞或影响已完成的 job。
     try:
-        from biri_youyaku.knowledge import try_register_job
+        from biri_youyaku.library.index import index_job
 
-        await asyncio.to_thread(try_register_job, job_id)
+        await asyncio.to_thread(index_job, job_id)
     except Exception:
-        logger.exception("knowledge register hook failed for job %s", job_id)
+        logger.exception("FTS index hook failed for job %s", job_id)
 
 
 async def run_after_resume(job_id: str) -> None:
@@ -618,14 +607,6 @@ async def run_after_resume(job_id: str) -> None:
             raise RuntimeError("Job not found")
         if fresh_job.status != JobStatus.TRANSCRIPT_READY:
             raise RuntimeError(f"Job is {fresh_job.status.value}, cannot resume")
-        if fresh_job.options.task_type == "distill":
-            # 兜底一个极窄的崩溃窗口：进程恰好在 TRANSCRIPT_READY→COMPLETED 两次
-            # transition 之间死掉，重启后 recover_unfinished_jobs() 会把它当成普通
-            # TRANSCRIPT_READY 任务走 resume_job()。镜像 run_until_transcript 里的
-            # 同名分支，避免误对 distill job 生成摘要。
-            await transition(job_id, JobStatus.COMPLETED)
-            clear_job_state(job_id)
-            return
         await _do_summarize(job_id, stage)
 
 

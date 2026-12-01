@@ -12,30 +12,28 @@ from slowapi.middleware import SlowAPIMiddleware
 
 from biri_youyaku.auth import expected_token
 from biri_youyaku.config import settings
-from biri_youyaku.db import init_db
-from biri_youyaku.rate_limit import limiter
+from biri_youyaku.db import close_all_connections, init_db
+from biri_youyaku.jobs import runner
 from biri_youyaku.jobs.cleanup import (
+    clean_tempfile_residues,
     cleanup_loop,
     cleanup_once,
-    clean_tempfile_residues,
     fail_stale_running_once,
     scan_orphans_once,
 )
-from biri_youyaku.distill import orchestrator as distill_orchestrator
-from biri_youyaku.jobs import runner
+from biri_youyaku.library.index import backfill_missing_indexes
 from biri_youyaku.logging import configure_logging
 from biri_youyaku.modules._http import aclose_all
+from biri_youyaku.rate_limit import limiter
 from biri_youyaku.routes import (
     config_public_router,
     config_router,
     costs_router,
-    distill_router,
     healthz_router,
     jobs_router,
-    knowledge_router,
     library_router,
-    up_router,
     sources_router,
+    up_router,
 )
 
 _deferred_http_close_tasks: set[asyncio.Task[None]] = set()
@@ -70,6 +68,19 @@ async def _close_http_after_jobs(generation: int, job_ids: tuple[str, ...]) -> N
                 await aclose_all()
             except Exception:
                 log.warning("Deferred HTTP client cleanup failed")
+            close_all_connections()
+
+
+async def _backfill_fts_indexes() -> None:
+    log = logging.getLogger("biri_youyaku.startup")
+    try:
+        indexed = await asyncio.to_thread(backfill_missing_indexes, 200)
+        if indexed:
+            log.info("Backfilled %d FTS search index entries", indexed)
+    except asyncio.CancelledError:
+        raise
+    except Exception:
+        log.warning("FTS index backfill at startup failed", exc_info=True)
 
 
 @asynccontextmanager
@@ -113,38 +124,21 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     await cleanup_once()
     await fail_stale_running_once()
     await scan_orphans_once()
-    # A3 knowledge: backfill register completed summary jobs (best-effort).
-    try:
-        from biri_youyaku.knowledge import reconcile_once
-
-        reconcile_once(limit=50)
-    except Exception:
-        log.warning("knowledge reconcile at startup failed", exc_info=True)
-    # B/C: FTS index active summaries + transcripts missing chunks (best-effort).
-    try:
-        from biri_youyaku.knowledge import index as knowledge_index
-
-        knowledge_index.index_active_summaries(limit=100, only_missing=True)
-        knowledge_index.index_active_transcripts(limit=100, only_missing=True)
-    except Exception:
-        log.warning("knowledge FTS index at startup failed", exc_info=True)
     runner.prepare_startup()
-    distill_orchestrator.prepare_startup()
     runner.recover_unfinished_jobs()
     cleanup_task = asyncio.create_task(cleanup_loop())
     warmup_task = asyncio.create_task(_warmup_asr())
+    backfill_task = asyncio.create_task(_backfill_fts_indexes())
     try:
         yield
     finally:
         runner.begin_shutdown()
-        distill_orchestrator.begin_shutdown()
-        await distill_orchestrator.shutdown()
         unfinished_jobs = await runner.shutdown()
-        for task in (cleanup_task, warmup_task):
+        for task in (cleanup_task, warmup_task, backfill_task):
             task.cancel()
             try:
                 await task
-            except (asyncio.CancelledError, Exception):  # warmup 失败不阻塞退出
+            except (asyncio.CancelledError, Exception):  # warmup/backfill 失败不阻塞退出
                 pass
         if unfinished_jobs:
             log.warning("Jobs still active; preserving HTTP clients: %s", unfinished_jobs)
@@ -152,6 +146,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         else:
             # 关闭共享 client 释放 socket，避免 pytest / reload 留连接
             await aclose_all()
+            close_all_connections()
 
 
 async def _warmup_asr() -> None:
@@ -209,10 +204,8 @@ def create_app() -> FastAPI:
     app.include_router(config_public_router)
     app.include_router(config_router)
     app.include_router(costs_router)
-    app.include_router(distill_router)
     app.include_router(healthz_router)
     app.include_router(jobs_router)
-    app.include_router(knowledge_router)
     app.include_router(library_router)
     app.include_router(up_router)
     app.include_router(sources_router)

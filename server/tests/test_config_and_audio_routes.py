@@ -51,7 +51,7 @@ async def test_runtime_config_returns_only_booleans(monkeypatch):
     assert response["llm_configured"] is True
     assert response["email_configured"] is True
     assert response["bilibili_cookie_configured"] is True
-    assert isinstance(response.get("knowledge_search_enabled"), bool)
+    assert "knowledge_search_enabled" not in response
 
 
 @pytest.mark.asyncio
@@ -245,7 +245,7 @@ async def test_create_job_does_not_reuse_another_bilibili_part(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_create_job_dedupe_keeps_task_types_separate(monkeypatch):
-    created = Job("job-distill", "https://www.bilibili.com/video/BV123", JobStatus.PENDING, JobOptions(), 2, 2)
+    created = Job("job-audio", "https://www.bilibili.com/video/BV123", JobStatus.PENDING, JobOptions(), 2, 2)
     calls = {}
 
     async def fetch_source_meta(_url):
@@ -263,10 +263,10 @@ async def test_create_job_dedupe_keeps_task_types_separate(monkeypatch):
     monkeypatch.setattr(jobs_route.repo, "update_meta", lambda *args, **kwargs: None)
     monkeypatch.setattr(jobs_route, "start_job", lambda *args, **kwargs: None)
 
-    response = await jobs_route.create_job(None, jobs_route.CreateJobPayload(url="https://www.bilibili.com/video/BV123", options=jobs_route.JobOptionsPayload(task_type="distill")))
+    response = await jobs_route.create_job(None, jobs_route.CreateJobPayload(url="https://www.bilibili.com/video/BV123", options=jobs_route.JobOptionsPayload(task_type="audio")))
 
-    assert response == {"ok": True, "job_id": "job-distill"}
-    assert calls["reusable"] == ("bilibili", "BV123", "1", "distill")
+    assert response == {"ok": True, "job_id": "job-audio"}
+    assert calls["reusable"] == ("bilibili", "BV123", "1", "audio")
 
 
 @pytest.mark.asyncio
@@ -540,11 +540,12 @@ async def test_delete_removes_terminal_job_and_files(monkeypatch, tmp_path):
     calls = {}
     monkeypatch.setattr(jobs_route.repo, "get_job", lambda job_id: job)
     monkeypatch.setattr(jobs_route.repo, "delete_job", lambda job_id: calls.setdefault("deleted", job_id) and 1)
-    monkeypatch.setattr("biri_youyaku.knowledge.unlink_job", lambda *a, **k: None)
+    monkeypatch.setattr(jobs_route, "delete_job_index", lambda job_id: calls.setdefault("unindexed", job_id))
 
     response = await jobs_route.delete("job-1")
 
     assert response == {"ok": True}
     assert calls["deleted"] == "job-1"
+    assert calls["unindexed"] == "job-1"
     assert not audio_path.exists()
     assert not summary_path.exists()

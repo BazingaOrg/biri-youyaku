@@ -55,16 +55,30 @@ export function useJobStream(
 
     let closed = false
     let subscription: {close: () => void} | null = null
+    let reconnectTimer: ReturnType<typeof setTimeout> | null = null
     let attempts = 0
     let isReconnect = false
     terminalRef.current = false
     const throttler = createSummaryThrottler((summary) => onPatch({summary}))
     const pushSummary = throttler.push
 
+    const parseJson = <T,>(raw: string): T | null => {
+      try {
+        return JSON.parse(raw) as T
+      } catch {
+        return null
+      }
+    }
+
     const handleMessage = (message: JobStreamMessage) => {
       if (message.event === 'status') {
-        const payload = JSON.parse(message.data) as StatusPayload
-        terminalRef.current = ['COMPLETED', 'FAILED', 'CANCELED'].includes(payload.status)
+        const payload = parseJson<StatusPayload>(message.data)
+        if (!payload) return
+        const terminal = ['COMPLETED', 'FAILED', 'CANCELED'].includes(payload.status)
+        terminalRef.current = terminal
+        if (terminal) {
+          throttler.cancel()
+        }
         const patch: Partial<Job> = {
           status: payload.status,
         }
@@ -101,31 +115,40 @@ export function useJobStream(
         return
       }
       if (message.event === 'meta') {
-        onPatch(JSON.parse(message.data) as Partial<Job>)
+        const payload = parseJson<Partial<Job>>(message.data)
+        if (payload) onPatch(payload)
         return
       }
       if (message.event === 'summary_chunk') {
-        const payload = JSON.parse(message.data) as {text: string}
-        // 时间合批，避免高频 setState 拖慢 ReactMarkdown
-        pushSummary(payload.text)
+        const payload = parseJson<{text?: string}>(message.data)
+        if (payload && typeof payload.text === 'string') {
+          // 时间合批，避免高频 setState 拖慢 ReactMarkdown
+          pushSummary(payload.text)
+        }
         return
       }
       if (message.event === 'summary_segment') {
-        onPatch({summary_segment: JSON.parse(message.data) as Job['summary_segment']})
+        const payload = parseJson<Job['summary_segment']>(message.data)
+        if (payload) onPatch({summary_segment: payload})
         return
       }
       if (message.event === 'download_progress') {
-        onPatch({download_progress: JSON.parse(message.data) as Job['download_progress']})
+        const payload = parseJson<Job['download_progress']>(message.data)
+        if (payload) onPatch({download_progress: payload})
         return
       }
       if (message.event === 'transcribe_progress') {
-        onPatch({transcribe_progress: JSON.parse(message.data) as Job['transcribe_progress']})
+        const payload = parseJson<Job['transcribe_progress']>(message.data)
+        if (payload) onPatch({transcribe_progress: payload})
         return
       }
       if (message.event === 'error') {
-        const payload = JSON.parse(message.data) as {stage?: string; message?: string}
+        const payload = parseJson<{stage?: string; message?: string}>(message.data)
         terminalRef.current = true
-        onPatch({status: 'FAILED', error_stage: payload.stage, error_message: payload.message})
+        throttler.cancel()
+        if (payload) {
+          onPatch({status: 'FAILED', error_stage: payload.stage, error_message: payload.message})
+        }
       }
     }
 
@@ -133,12 +156,6 @@ export function useJobStream(
       subscription = openJobStream(
         jobId,
         (message) => {
-          // 收到第一条消息视为连接成功；若是「重连后的首条」就触发 onReconnected
-          // 让上层 refresh snapshot，弥补断流期间漏掉的事件。
-          if (attempts > 0 && isReconnect) {
-            isReconnect = false
-            onReconnectedRef.current?.()
-          }
           attempts = 0
           handleMessage(message)
         },
@@ -156,12 +173,20 @@ export function useJobStream(
           const delays = [1000, 2000, 5000]
           const delay = delays[Math.min(attempts, delays.length - 1)]
           attempts += 1
-          isReconnect = true  // 下一次 connect 是重连，首条消息回来时通知上层
-          window.setTimeout(() => {
+          isReconnect = true  // 下一次 connect 是重连，连接建立时通知上层
+          reconnectTimer = window.setTimeout(() => {
+            reconnectTimer = null
             if (!closed) {
               connect()
             }
           }, delay)
+        },
+        () => {
+          attempts = 0
+          if (isReconnect) {
+            isReconnect = false
+            onReconnectedRef.current?.()
+          }
         },
       )
     }
@@ -169,6 +194,10 @@ export function useJobStream(
     connect()
     return () => {
       closed = true
+      if (reconnectTimer !== null) {
+        window.clearTimeout(reconnectTimer)
+        reconnectTimer = null
+      }
       subscription?.close()
       // 取消未 flush 的 timer，避免对 unmounted / 切换后的 jobId 派发
       throttler.cancel()

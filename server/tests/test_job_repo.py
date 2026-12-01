@@ -4,7 +4,6 @@ from fastapi import HTTPException
 from biri_youyaku import db
 from biri_youyaku.jobs import repo
 from biri_youyaku.jobs.model import JobOptions, JobStatus
-from biri_youyaku.knowledge import repo as knowledge_repo
 from biri_youyaku.modules.bilibili.meta import Chapter
 from biri_youyaku.modules.bilibili.subtitle import TranscriptItem
 from biri_youyaku.routes import jobs as jobs_route
@@ -143,9 +142,6 @@ def test_history_pagination_filters_and_composite_cursor_do_not_skip_same_millis
     ]
     unrelated = repo.create_job("https://www.bilibili.com/video/BVother", JobOptions())
     unknown = repo.create_job("https://www.bilibili.com/video/BVunknown", JobOptions())
-    distill = repo.create_job(
-        "https://www.bilibili.com/video/BVdistill", JobOptions(task_type="distill")
-    )
     for index, job in enumerate(matching):
         repo.update_meta(
             job.id,
@@ -162,11 +158,8 @@ def test_history_pagination_filters_and_composite_cursor_do_not_skip_same_millis
     repo.update_meta(
         unknown.id, bvid="BVunknown", cid=None, title="Unknown", author="", duration=1
     )
-    repo.update_meta(
-        distill.id, bvid="BVdistill", cid=None, title="AI hidden", author="Alice", duration=1
-    )
     with db.connect() as connection:
-        for job in [*matching, unrelated, unknown, distill]:
+        for job in [*matching, unrelated, unknown]:
             connection.execute(
                 "UPDATE jobs SET created_at = ?, status = ? WHERE id = ?",
                 (100, JobStatus.COMPLETED.value, job.id),
@@ -287,9 +280,6 @@ def test_history_active_scope_is_complete_and_excluded_from_terminal_pages(monke
     active = repo.create_job("https://www.bilibili.com/video/BVactive", JobOptions())
     paused = repo.create_job("https://www.bilibili.com/video/BVpaused", JobOptions())
     completed = repo.create_job("https://www.bilibili.com/video/BVcompleted", JobOptions())
-    distill = repo.create_job(
-        "https://www.bilibili.com/video/BVdistill", JobOptions(task_type="distill")
-    )
     repo.update_status(paused.id, JobStatus.TRANSCRIPT_READY)
     repo.update_status(completed.id, JobStatus.COMPLETED)
 
@@ -298,7 +288,6 @@ def test_history_active_scope_is_complete_and_excluded_from_terminal_pages(monke
 
     assert {job.id for job in active_jobs} == {active.id, paused.id}
     assert [job.id for job in terminal_jobs] == [completed.id]
-    assert distill.id not in {job.id for job in [*active_jobs, *terminal_jobs]}
 
 
 @pytest.mark.asyncio
@@ -461,26 +450,17 @@ def test_summary_status_for_bvids_prefers_completed(monkeypatch, tmp_path):
     # BV1：先失败再完成 → 应取 COMPLETED 那条
     failed = make("BV1", JobStatus.FAILED)
     completed = make("BV1", JobStatus.COMPLETED)
+    summary_file = tmp_path / "summaries" / f"{completed.id}.md"
+    summary_file.parent.mkdir(parents=True, exist_ok=True)
+    summary_file.write_text("# Summary", encoding="utf-8")
+    monkeypatch.setattr(db.settings, "summary_storage_dir", tmp_path / "summaries")
+    repo.set_summary_path(completed.id, summary_file)
     # BV2：只有进行中
     running = make("BV2", JobStatus.SUMMARIZING)
-    document_id = knowledge_repo.upsert_document(
-        title="T",
-        author="UP",
-        mid=1,
-        source_url="https://www.bilibili.com/video/BV1",
-        external_bvid="BV1",
-        external_cid=1,
-    )
-    knowledge_repo.upsert_job_link(
-        job_id=completed.id,
-        document_id=document_id,
-        summary_revision_id=None,
-        content_revision_id=None,
-    )
 
     result = repo.summary_status_for_bvids(["BV1", "BV2", "BVnone"])
 
-    assert result["BV1"] == {"status": "COMPLETED", "job_id": completed.id, "document_id": document_id}
+    assert result["BV1"] == {"status": "COMPLETED", "job_id": completed.id, "document_id": completed.id}
     assert result["BV2"] == {"status": "SUMMARIZING", "job_id": running.id, "document_id": None}
     assert "BVnone" not in result
     assert failed.id != completed.id  # sanity

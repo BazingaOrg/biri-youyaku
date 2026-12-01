@@ -23,25 +23,9 @@ export function openJobStream(
   onMessage: (message: JobStreamMessage) => void,
   onError: (error: Error) => void,
   onClose?: () => void,
+  onOpen?: () => void,
 ): JobStreamSubscription {
-  return openStream(`/v1/jobs/${jobId}/stream`, onMessage, onError, onClose)
-}
-
-// 作者蒸馏进度：同一套 SSE 帧格式，事件只有 `status`（见 routes/distill.py）。
-export type DistillStreamEvent = 'status'
-
-export interface DistillStreamMessage {
-  event: DistillStreamEvent
-  data: string
-}
-
-export function openDistillStream(
-  runId: string,
-  onMessage: (message: DistillStreamMessage) => void,
-  onError: (error: Error) => void,
-  onClose?: () => void,
-): JobStreamSubscription {
-  return openStream(`/v1/distill/${runId}/events`, onMessage, onError, onClose)
+  return openStream(`/v1/jobs/${jobId}/stream`, onMessage, onError, onClose, onOpen)
 }
 
 function openStream<TMessage extends {event: string; data: string}>(
@@ -49,10 +33,11 @@ function openStream<TMessage extends {event: string; data: string}>(
   onMessage: (message: TMessage) => void,
   onError: (error: Error) => void,
   onClose?: () => void,
+  onOpen?: () => void,
 ): JobStreamSubscription {
   const controller = new AbortController()
 
-  void readStream(path, controller.signal, onMessage).catch((error) => {
+  void readStream(path, controller.signal, onMessage, onOpen).catch((error) => {
     if (!controller.signal.aborted) {
       onError(error instanceof Error ? error : new Error('SSE stream failed'))
     }
@@ -71,6 +56,7 @@ async function readStream<TMessage extends {event: string; data: string}>(
   path: string,
   signal: AbortSignal,
   onMessage: (message: TMessage) => void,
+  onOpen?: () => void,
 ) {
   const headers = new Headers()
   const token = getApiToken()
@@ -85,6 +71,9 @@ async function readStream<TMessage extends {event: string; data: string}>(
   })
   if (!response.ok || response.body == null) {
     throw new Error(`SSE stream failed: HTTP ${response.status}`)
+  }
+  if (!signal.aborted) {
+    onOpen?.()
   }
 
   const reader = response.body.getReader()

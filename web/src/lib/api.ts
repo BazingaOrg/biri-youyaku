@@ -128,7 +128,9 @@ export class ApiError extends Error {
 
 async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   const headers = new Headers(init.headers)
-  headers.set('Content-Type', 'application/json')
+  if (init.body != null && !headers.has('Content-Type')) {
+    headers.set('Content-Type', 'application/json')
+  }
   const token = getApiToken()
   if (token) {
     headers.set('Authorization', `Bearer ${token}`)
@@ -154,11 +156,11 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
     if (response.status === 429) {
       const retryAfter = response.headers.get('retry-after')
       const hint = retryAfter ? `请 ${retryAfter}s 后再试` : '请稍后再试'
-      throw new Error(`操作太频繁，${hint}`)
+      throw new ApiError(429, `操作太频繁，${hint}`)
     }
     // 503：在飞任务到上限了
     if (response.status === 503) {
-      throw new Error((await getErrorMessage(response)) || '服务器繁忙，请稍后再试')
+      throw new ApiError(503, (await getErrorMessage(response)) || '服务器繁忙，请稍后再试')
     }
     throw new ApiError(response.status, (await getErrorMessage(response)) || `HTTP ${response.status}`)
   }
@@ -192,7 +194,6 @@ export interface RuntimeConfig {
   llm_configured: boolean
   email_configured: boolean
   bilibili_cookie_configured: boolean
-  knowledge_search_enabled?: boolean
 }
 
 export interface SourceResolveResponse {
@@ -201,7 +202,7 @@ export interface SourceResolveResponse {
   source_part: string
   canonical_url: string
   existing: {document_id: string; title: string; saved_at?: number | null} | null
-  trashed: {document_id: string; title: string; days_left?: number | null} | null
+  trashed: null
   active_job_id: string | null
 }
 
@@ -212,63 +213,6 @@ export interface SourceCapabilities {
   ffprobe: boolean
   asr: {installed: boolean; model: string}
   youtube: boolean
-}
-
-export interface KnowledgeSearchHit {
-  chunk_id: string
-  document_id: string
-  summary_revision_id?: string
-  content_revision_id?: string
-  title?: string | null
-  author?: string | null
-  bvid?: string | null
-  source_url?: string | null
-  heading_path: string
-  snippet: string
-  chunk_text?: string
-  score: number
-  source_level: 'summary' | 'transcript'
-  locator?: string
-  start_sec?: number
-  end_sec?: number
-  subtitle_source?: string | null
-}
-
-export interface KnowledgeCitation {
-  id: string
-  source_level: 'summary' | 'transcript'
-  heading_path: string
-  document_id: string
-  title?: string | null
-  locator: string
-  start_sec?: number
-  end_sec?: number
-  subtitle_source?: string | null
-}
-
-export interface KnowledgeStatus {
-  ok: true
-  documents: number
-  documents_deleted?: number
-  chunks: number
-  summary_chunks?: number
-  transcript_chunks?: number
-  search_enabled: boolean
-  register_enabled: boolean
-  transcript_index_enabled?: boolean
-}
-
-export function searchKnowledge(q: string, limit = 10) {
-  const params = new URLSearchParams()
-  params.set('q', q)
-  params.set('limit', String(limit))
-  return request<{ok: true; query: string; hits: KnowledgeSearchHit[]}>(
-    `/v1/knowledge/search?${params.toString()}`,
-  )
-}
-
-export function getKnowledgeStatus() {
-  return request<KnowledgeStatus>('/v1/knowledge/status')
 }
 
 export function getRuntimeConfig() {
@@ -282,76 +226,6 @@ export function resolveSource(url: string, init?: RequestInit) {
 
 export function getSourceCapabilities(init?: RequestInit) {
   return request<SourceCapabilities>('/v1/sources/capabilities', init)
-}
-
-export interface LlmBalanceResponse {
-  ok: true
-  supported: boolean
-  provider?: string
-  balance?: number
-  currency?: string
-}
-
-export function getLlmBalance(refresh = false) {
-  const suffix = refresh ? '?refresh=true' : ''
-  return request<LlmBalanceResponse>(`/v1/llm/balance${suffix}`)
-}
-
-export type CostStatus = 'confirmed' | 'pending' | 'not_supported'
-
-export interface CostAmount {
-  currency: string
-  micros: number
-}
-
-export interface CostOperation extends CostAmount {
-  operation: string
-  requests: number
-}
-
-export interface WeeklyCost extends CostAmount {
-  /** 用户时区的周一日期（YYYY-MM-DD）。 */
-  week_start: string
-}
-
-export interface BalanceSnapshot {
-  provider: string
-  balance_micros: number
-  currency: string
-  scope: 'account_balance' | 'key_limit' | 'account_credits'
-  observed_at: number
-}
-
-/** 供应商确认的费用与请求用量；金额绝不会由 tokens 或静态费率估算。 */
-export interface CostSummaryResponse {
-  ok: true
-  current_balance: {provider: string; balance: number; currency: string; scope: 'account_balance' | 'key_limit' | 'account_credits'} | null
-  tracking_started_at: number | null
-  timezone: string
-  current_week_start: string
-  tokens: {
-    input_tokens: number
-    output_tokens: number
-    total_tokens: number
-    /** 全部已记录 tokens：逐请求事件 + 尚无事件的旧 jobs.token_usage_json，互斥不双算。 */
-    all_recorded_input_tokens: number
-    all_recorded_output_tokens: number
-    all_recorded_total_tokens: number
-    legacy_input_tokens: number
-    legacy_output_tokens: number
-    legacy_total_tokens: number
-    confirmed_requests: number
-    pending_requests: number
-    unsupported_requests: number
-  }
-  confirmed_costs: CostAmount[]
-  by_operation: CostOperation[]
-  balances: BalanceSnapshot[]
-  weekly: WeeklyCost[]
-}
-
-export function getCostSummary(refreshBalance = false) {
-  return request<CostSummaryResponse>(`/v1/stats/costs${refreshBalance ? '?refresh_balance=true' : ''}`)
 }
 
 export function createJob(url: string, options: JobOptionOverrides, params: {dedupe?: boolean} = {}) {
@@ -471,44 +345,8 @@ export function cancelJob(jobId: string) {
 }
 
 export function deleteJob(jobId: string) {
+  documentContentCache.delete(jobId)
   return request<{ok: true}>(`/v1/jobs/${jobId}`, {method: 'DELETE'})
-}
-
-export interface BulkDeleteQuery {
-  query?: string
-  author?: string
-  tag?: string
-}
-
-export interface BulkDeletePreview {
-  ok: true
-  matched_count: number
-  by_status: Partial<Record<'COMPLETED' | 'FAILED' | 'CANCELED', number>>
-  sample: Array<{id: string; title?: string; author?: string; completed_at?: number; created_at?: number}>
-  sample_truncated_count: number
-  preview_token: string
-  /** 预览令牌的过期时间；旧服务端可能不返回，执行时仍会以 409 拒绝过期令牌。 */
-  expires_at: number
-}
-
-/** 预览与执行均由服务端用完整数据库查询，绝不以当前已加载/可见条目为删除边界。 */
-export function previewBulkDelete(filters: BulkDeleteQuery) {
-  return request<BulkDeletePreview>('/v1/jobs/bulk-delete/preview', {
-    method: 'POST',
-    body: JSON.stringify(filters),
-  })
-}
-
-export function executeBulkDelete(previewToken: string) {
-  return request<{
-    ok: true
-    deleted_count: number
-    cleanup_pending_count?: number
-    cleanup_failures?: Array<{job_id: string; file_type: 'audio' | 'summary' | 'subtitle'}>
-  }>('/v1/jobs/bulk-delete/execute', {
-    method: 'POST',
-    body: JSON.stringify({preview_token: previewToken}),
-  })
 }
 
 export interface UpVideo {
@@ -539,79 +377,6 @@ export interface UpVideosResponse {
 
 export function resolveUp(input: string) {
   return request<{ok: true; mid: number}>(`/v1/up/resolve?input=${encodeURIComponent(input)}`)
-}
-
-// ---------------------------------------------------------------------------
-// 作者蒸馏语料（distill）
-// ---------------------------------------------------------------------------
-
-export type DistillRunStatus =
-  | 'PENDING'
-  /** Legacy status from older runs; treated as in-progress / 准备中 in UI. */
-  | 'FETCHING_DYNAMICS'
-  | 'PREPARING_TRANSCRIPTS'
-  | 'EXTRACTING'
-  | 'ASSEMBLING'
-  | 'COMPLETED'
-  | 'FAILED'
-  | 'CANCELLED'
-
-export interface DistillCounters {
-  videos_total: number
-  videos_transcribed: number
-  videos_extracted: number
-  videos_failed: number
-  failed_bvids: string[]
-}
-
-export interface DistillRun {
-  id: string
-  mid: number
-  up_name?: string | null
-  status: DistillRunStatus
-  video_limit: number
-  counters: DistillCounters
-  error?: string | null
-  dir_path: string
-  created_at: number
-  updated_at: number
-}
-
-/**
- * SSE `status` 事件的负载。两种形状都可能出现（见 routes/distill.py）：
- * - 订阅后的第一条：完整快照，计数字段嵌在 `counters` 里；
- * - 之后 orchestrator 推的增量事件：只带本次变化的字段，摊平在顶层，不含 `counters`。
- */
-export interface DistillStatusPayload {
-  status: DistillRunStatus
-  videos_total?: number
-  videos_transcribed?: number
-  videos_extracted?: number
-  error?: string
-  counters?: Partial<DistillCounters>
-}
-
-export function startDistill(mid: number, videoLimit: number) {
-  return request<{ok: true; run: DistillRun}>(`/v1/up/${mid}/distill`, {
-    method: 'POST',
-    body: JSON.stringify({video_limit: videoLimit}),
-  })
-}
-
-export function cancelDistill(runId: string) {
-  return request<{ok: true}>(`/v1/distill/${runId}/cancel`, {method: 'POST'})
-}
-
-export function getDistillCorpus(runId: string) {
-  return request<{ok: true; run_id: string; corpus: string}>(`/v1/distill/${runId}/corpus`)
-}
-
-export function getLatestDistillRun(mid: number) {
-  return request<{ok: true; run: DistillRun | null}>(`/v1/up/${mid}/distill/latest`)
-}
-
-export function deleteDistill(mid: number) {
-  return request<{ok: true}>(`/v1/up/${mid}/distill`, {method: 'DELETE'})
 }
 
 export type UpOrder = 'pubdate' | 'click'
@@ -711,13 +476,6 @@ export interface LibrarySearchResponse {
   hit_counts?: {notes?: number; subs?: number; documents?: number} | null
 }
 
-export interface LibraryNoteChunk {
-  chunk_ord: number
-  heading_path: string
-  start_sec?: number | null
-  text: string
-}
-
 export interface LibraryTranscriptCue {
   start: number
   end: number
@@ -737,8 +495,6 @@ export interface LibraryDocumentContent {
     tags: string[]
     tldr?: string | null
     source_url?: string | null
-    deleted_at?: number | null
-    expires_at?: number | null
     job_id?: string | null
     legacy?: boolean
     legacy_reason?: string | null
@@ -748,26 +504,8 @@ export interface LibraryDocumentContent {
     source_id?: string | null
     source_part?: string | null
   }
-  summary: {markdown: string; content_hash?: string | null}
-  transcript: LibraryTranscriptCue[]
-  note_chunks: LibraryNoteChunk[]
-  transcript_chunks: Array<{
-    chunk_ord?: number | null
-    start_sec: number
-    end_sec?: number | null
-    text: string
-  }>
-}
-
-export interface TrashItem {
-  document_id: string
-  title?: string | null
-  author?: string | null
-  bvid?: string | null
-  source_id?: string | null
-  deleted_at: number
-  expires_at?: number | null
-  days_left: number
+  markdown: string
+  cues: LibraryTranscriptCue[]
 }
 
 function asRecord(value: unknown): Record<string, unknown> | null {
@@ -929,35 +667,18 @@ function normalizeCue(raw: unknown, index: number): LibraryTranscriptCue | null 
   return {start, end, text, index}
 }
 
-function normalizeNoteChunk(raw: unknown, index: number): LibraryNoteChunk | null {
-  const row = asRecord(raw)
-  if (!row) return null
-  const text = asString(row.text || row.body || row.markdown || row.snippet)
-  return {
-    chunk_ord: asNumber(row.chunk_ord ?? row.ord) ?? index,
-    heading_path: asHeadingPath(row.heading_path ?? row.heading),
-    start_sec: asNumber(row.start_sec ?? row.start),
-    text,
-  }
-}
-
 export function normalizeLibraryDocumentContent(raw: unknown): LibraryDocumentContent {
   const root = asRecord(raw) ?? {}
   const payload = asRecord(root.document) ? root : {document: root, ...root}
   const document = asRecord(payload.document) ?? payload
   const summaryRaw = asRecord(payload.summary) ?? {}
   const markdown = asString(
-    summaryRaw.markdown || summaryRaw.text || payload.markdown || payload.summary_markdown || payload.summary,
+    payload.markdown || summaryRaw.markdown || summaryRaw.text || payload.summary_markdown || payload.summary,
   )
   const cuesSource =
+    (Array.isArray(payload.cues) ? payload.cues : null) ??
     (Array.isArray(payload.transcript) ? payload.transcript : null) ??
-    (Array.isArray(asRecord(payload.transcript)?.cues) ? (asRecord(payload.transcript)?.cues as unknown[]) : null) ??
-    (Array.isArray(payload.cues) ? payload.cues : [])
-  const noteSource =
-    (Array.isArray(payload.note_chunks) ? payload.note_chunks : null) ??
-    (Array.isArray(payload.rag_chunks) ? payload.rag_chunks : null) ??
-    (Array.isArray(payload.chunks) ? payload.chunks : [])
-  const transcriptChunksSource = Array.isArray(payload.transcript_chunks) ? payload.transcript_chunks : []
+    (Array.isArray(asRecord(payload.transcript)?.cues) ? (asRecord(payload.transcript)?.cues as unknown[]) : [])
   return {
     document: {
       id: asString(document.id || document.document_id || payload.id),
@@ -970,8 +691,6 @@ export function normalizeLibraryDocumentContent(raw: unknown): LibraryDocumentCo
       tags: asTags(document.tags ?? document.tags_json),
       tldr: asString(document.tldr) || null,
       source_url: asString(document.source_url || document.url) || null,
-      deleted_at: unixMaybeMs(asNumber(document.deleted_at)),
-      expires_at: unixMaybeMs(asNumber(document.expires_at)),
       job_id: asString(document.job_id || payload.job_id) || null,
       legacy: asBool(document.legacy),
       legacy_reason: asString(document.legacy_reason) || null,
@@ -981,43 +700,8 @@ export function normalizeLibraryDocumentContent(raw: unknown): LibraryDocumentCo
       source_id: asString(document.source_id) || null,
       source_part: asString(document.source_part) || null,
     },
-    summary: {
-      markdown,
-      content_hash: asString(summaryRaw.content_hash || payload.content_hash || document.content_hash) || null,
-    },
-    transcript: cuesSource.map(normalizeCue).filter((cue): cue is LibraryTranscriptCue => cue != null),
-    note_chunks: noteSource.map(normalizeNoteChunk).filter((chunk): chunk is LibraryNoteChunk => chunk != null),
-    transcript_chunks: transcriptChunksSource.map((item, index) => {
-      const row = asRecord(item) ?? {}
-      return {
-        chunk_ord: asNumber(row.chunk_ord ?? row.ord) ?? index,
-        start_sec: asNumber(row.start_sec ?? row.start) ?? 0,
-        end_sec: asNumber(row.end_sec ?? row.end),
-        text: asString(row.text || row.body || row.snippet),
-      }
-    }),
-  }
-}
-
-function normalizeTrashItem(raw: unknown): TrashItem | null {
-  const row = asRecord(raw)
-  if (!row) return null
-  const documentId = asString(row.document_id || row.id)
-  if (!documentId) return null
-  const deletedAt = unixMaybeMs(asNumber(row.deleted_at)) ?? 0
-  const expiresAt = unixMaybeMs(asNumber(row.expires_at))
-  const daysLeft =
-    asNumber(row.days_left) ??
-    (expiresAt != null ? Math.max(0, Math.ceil((expiresAt - Date.now()) / 86_400_000)) : 0)
-  return {
-    document_id: documentId,
-    title: asString(row.title) || null,
-    author: asString(row.author) || null,
-    bvid: asString(row.bvid || row.external_bvid) || null,
-    source_id: asString(row.source_id) || null,
-    deleted_at: deletedAt,
-    expires_at: expiresAt,
-    days_left: daysLeft,
+    markdown,
+    cues: cuesSource.map(normalizeCue).filter((cue): cue is LibraryTranscriptCue => cue != null),
   }
 }
 
@@ -1081,15 +765,30 @@ export function searchLibrary(
   })
 }
 
+const DOCUMENT_CACHE_LIMIT = 20
 const documentContentCache = new Map<string, {etag: string; body: LibraryDocumentContent}>()
+
+function setDocumentCache(id: string, entry: {etag: string; body: LibraryDocumentContent}) {
+  if (documentContentCache.has(id)) {
+    documentContentCache.delete(id)
+  } else if (documentContentCache.size >= DOCUMENT_CACHE_LIMIT) {
+    const oldest = documentContentCache.keys().next().value
+    if (oldest !== undefined) documentContentCache.delete(oldest)
+  }
+  documentContentCache.set(id, entry)
+}
 
 export async function getLibraryDocumentContent(id: string, init?: RequestInit): Promise<LibraryDocumentContent> {
   const headers = new Headers(init?.headers)
-  headers.set('Content-Type', 'application/json')
   const token = getApiToken()
   if (token) headers.set('Authorization', `Bearer ${token}`)
   const cached = documentContentCache.get(id)
-  if (cached?.etag) headers.set('If-None-Match', cached.etag)
+  if (cached?.etag) {
+    // Refresh LRU order on read
+    documentContentCache.delete(id)
+    documentContentCache.set(id, cached)
+    headers.set('If-None-Match', cached.etag)
+  }
 
   const url = `${API_BASE_URL}/v1/library/documents/${encodeURIComponent(id)}/content`
   let response: Response
@@ -1110,38 +809,15 @@ export async function getLibraryDocumentContent(id: string, init?: RequestInit):
   }
   const payload: unknown = await response.json()
   const body = normalizeLibraryDocumentContent(payload)
-  const etag = response.headers.get('ETag') || body.summary.content_hash || ''
-  if (etag) documentContentCache.set(id, {etag, body})
+  const etag = response.headers.get('ETag') || ''
+  if (etag) setDocumentCache(id, {etag, body})
   return body
 }
 
-export function listLibraryTrash(init?: RequestInit) {
-  return request<Record<string, unknown>>('/v1/library/trash', init).then((payload) => {
-    const itemsRaw = Array.isArray(payload.items) ? payload.items : Array.isArray(payload.documents) ? payload.documents : []
-    return {
-      ok: true as const,
-      items: itemsRaw.map(normalizeTrashItem).filter((item): item is TrashItem => item != null),
-    }
-  })
-}
-
-export function softDeleteDocument(documentId: string) {
-  return request<{ok: true}>(`/v1/knowledge/documents/${encodeURIComponent(documentId)}/soft-delete`, {
-    method: 'POST',
-    body: JSON.stringify({}),
-  })
-}
-
-export function restoreDocument(documentId: string) {
-  return request<{ok: true}>(`/v1/knowledge/documents/${encodeURIComponent(documentId)}/restore`, {
-    method: 'POST',
-  })
-}
-
-export function purgeDocument(documentId: string, confirmTitle: string) {
-  return request<{ok: true}>(`/v1/knowledge/documents/${encodeURIComponent(documentId)}/purge`, {
-    method: 'POST',
-    body: JSON.stringify({confirm: true, confirm_title: confirmTitle}),
+export function deleteLibraryDocument(documentId: string) {
+  documentContentCache.delete(documentId)
+  return request<{ok: true; id: string}>(`/v1/library/documents/${encodeURIComponent(documentId)}`, {
+    method: 'DELETE',
   })
 }
 

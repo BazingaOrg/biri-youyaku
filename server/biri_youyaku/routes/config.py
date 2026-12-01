@@ -1,6 +1,6 @@
 from fastapi import APIRouter, Depends
 
-from biri_youyaku.auth import require_token
+from biri_youyaku.auth import expected_token, require_token
 from biri_youyaku.config import settings
 from biri_youyaku.jobs.model import JobOptions
 from biri_youyaku.modules.llm.balance import fetch_balance
@@ -57,11 +57,8 @@ async def get_runtime_config() -> dict:
     )
     return {
         "ok": True,
-        "auth_mode": "api_token" if settings.api_token else "none",
+        "auth_mode": "api_token" if expected_token() else "none",
         "llm_configured": bool(settings.llm_api_key),
         "email_configured": email_configured,
         "bilibili_cookie_configured": bool(settings.bili_sessdata),
-        "knowledge_search_enabled": bool(
-            settings.knowledge_search_enabled and settings.knowledge_register_enabled
-        ),
     }

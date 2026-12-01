@@ -181,14 +181,15 @@ async def test_email_uses_full_markdown_body(monkeypatch):
 
 
 def test_sse_job_stream_event_names_frozen():
-    # Coalesced server events must still cover the high-frequency stream names.
+    # Coalesced server events must cover the high-frequency stream names,
+    # while discrete status transitions remain FIFO (not coalesced).
     assert {
-        "status",
         "summary_chunk",
         "summary_segment",
         "download_progress",
         "transcribe_progress",
-    } <= _COALESCED_EVENTS
+    } == _COALESCED_EVENTS
+    assert "status" not in _COALESCED_EVENTS
     # Full client-facing JobStreamEvent set (web/src/lib/sse.ts).
     assert REQUIRED_JOB_STREAM_EVENTS == {
         "status",

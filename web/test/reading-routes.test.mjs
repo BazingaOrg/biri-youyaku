@@ -8,7 +8,6 @@ test('completion opens the formal document only after a running task finishes', 
   assert.match(source, /pendingReadJobRef.current = jobId/)
   assert.match(source, /if \(pendingReadJobRef.current !== jobId\) return/)
   assert.match(source, /navigate\(docHref\(job.document_id, \{from: 'task'\}\), \{replace: true\}\)/)
-  assert.match(source, /navigate\(docHref\(readId, \{from: 'task'\}\)\)/)
 })
 
 test('job-based reading fallbacks canonicalize to the document id', async () => {

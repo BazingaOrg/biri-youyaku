@@ -14,7 +14,7 @@ from biri_youyaku.jobs.model import (
     PAUSED_OR_TERMINAL_JOB_STATUSES,
     TERMINAL_JOB_STATUSES,
 )
-from biri_youyaku.modules.bilibili.meta import Chapter, canonical_video_url
+from biri_youyaku.modules.bilibili.meta import Chapter
 from biri_youyaku.modules.transcript import TranscriptItem
 
 logger = logging.getLogger(__name__)
@@ -201,12 +201,6 @@ def get_job(job_id: str) -> Job | None:
     return _row_to_job(row) if row else None
 
 
-# 蒸馏建的 job（task_type="distill"）走同一张 jobs 表复用转写/并发限流，但不该出现
-# 在主历史列表里——它没有笔记、也不是用户主动发起的「一条总结任务」。task_type 不是
-# 独立列（住在 effective_options_json 里），用 json_extract 过滤，不加新列/迁移。
-_EXCLUDE_DISTILL_CLAUSE = "AND json_extract(effective_options_json, '$.task_type') IS NOT 'distill'"
-
-
 UNKNOWN_AUTHOR_SENTINEL = "未知 UP"
 _UNKNOWN_AUTHOR_LABEL_PREFIX = UNKNOWN_AUTHOR_SENTINEL.split()[0]
 _HISTORY_EFFECTIVE_AT = "COALESCE(completed_at, created_at)"
@@ -243,7 +237,7 @@ def _parse_history_cursor(cursor: str | int) -> tuple[int, str | None]:
 def _history_filter_clauses(
     *, query: str | None = None, author: str | None = None, tag: str | None = None
 ) -> tuple[list[str], list[Any]]:
-    clauses = ["json_extract(effective_options_json, '$.task_type') IS NOT 'distill'"]
+    clauses: list[str] = ["1=1"]
     parameters: list[Any] = []
     if query:
         escaped_query = query.lower().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
@@ -758,8 +752,8 @@ def summary_status_for_bvids(bvids: list[str]) -> dict[str, dict[str, Any]]:
     placeholders = ",".join("?" for _ in unique)
     with connect() as connection:
         rows = connection.execute(
-            f"SELECT id, bvid, status, created_at FROM jobs "
-            f"WHERE bvid IN ({placeholders}) {_EXCLUDE_DISTILL_CLAUSE} ORDER BY created_at ASC",
+            f"SELECT id, bvid, status, summary_path, created_at FROM jobs "
+            f"WHERE bvid IN ({placeholders}) ORDER BY created_at ASC",
             unique,
         ).fetchall()
 
@@ -771,51 +765,84 @@ def summary_status_for_bvids(bvids: list[str]) -> dict[str, dict[str, Any]]:
             return 1
         return 2  # 进行中
 
-    best: dict[str, tuple[int, int, str, str]] = {}  # bvid -> (rank, created_at, status, job_id)
+    from biri_youyaku.modules.storage import summary as summary_storage
+
+    best: dict[str, tuple[int, int, str, str, str | None]] = {}
     for row in rows:
         bvid = row["bvid"]
-        candidate = (rank(row["status"]), row["created_at"], row["status"], row["id"])
+        candidate = (
+            rank(row["status"]),
+            row["created_at"],
+            row["status"],
+            row["id"],
+            row["summary_path"],
+        )
         current = best.get(bvid)
         # 同 rank 时 created_at 大者胜（rows 已按 created_at 升序，直接覆盖即可）。
         if current is None or candidate[0] >= current[0]:
             best[bvid] = candidate
-    job_ids = [value[3] for value in best.values()]
-    document_by_job: dict[str, str] = {}
-    if job_ids:
-        job_placeholders = ",".join("?" for _ in job_ids)
-        with connect() as connection:
-            links = connection.execute(
-                f"SELECT job_id, document_id FROM knowledge_job_links "
-                f"WHERE job_id IN ({job_placeholders}) AND unlinked_at IS NULL",
-                job_ids,
-            ).fetchall()
-        document_by_job = {row["job_id"]: row["document_id"] for row in links}
-    return {
-        bvid: {"status": value[2], "job_id": value[3], "document_id": document_by_job.get(value[3])}
-        for bvid, value in best.items()
-    }
+
+    result: dict[str, dict[str, Any]] = {}
+    for bvid, value in best.items():
+        status_val, job_id, summary_path = value[2], value[3], value[4]
+        doc_id = (
+            job_id
+            if status_val == JobStatus.COMPLETED.value
+            and summary_path
+            and summary_storage.resolve_stored_path(summary_path).is_file()
+            else None
+        )
+        result[bvid] = {"status": status_val, "job_id": job_id, "document_id": doc_id}
+    return result
 
 
-def find_completed_by_bvid(bvid: str, *, include_distill: bool = False) -> Job | None:
-    """同一 BV 号最近一条「已完成」任务，用于创建时去重（命中就复用、不重复总结）。
-
-    默认排除 distill 任务：它们 COMPLETED 但只有转写、没有总结，普通总结流程若复用
-    等于拿到一条空结果。蒸馏编排器复用转写时传 include_distill=True。
-    """
+def find_completed_by_bvid(bvid: str) -> Job | None:
+    """同一 BV 号最近一条「已完成」任务，用于创建时去重（命中就复用、不重复总结）。"""
     if not bvid:
         return None
-    clause = "" if include_distill else _EXCLUDE_DISTILL_CLAUSE
     with connect() as connection:
         row = connection.execute(
-            f"""
+            """
             SELECT * FROM jobs
-            WHERE bvid = ? AND status = ? {clause}
+            WHERE bvid = ? AND status = ?
             ORDER BY created_at DESC
             LIMIT 1
             """,
             (bvid, JobStatus.COMPLETED.value),
         ).fetchone()
     return _row_to_job(row) if row else None
+
+
+def find_completed_readable_by_source(
+    provider: str,
+    source_id: str,
+    source_part: str = "",
+) -> Job | None:
+    """Return the newest completed, summary-readable job matching a source identity."""
+    provider = provider.strip()
+    source_id = source_id.strip()
+    source_part = source_part.strip()
+    if not provider or not source_id:
+        return None
+    with connect() as connection:
+        rows = connection.execute(
+            """
+            SELECT *
+            FROM jobs
+            WHERE source_provider = ?
+              AND source_id = ?
+              AND source_part = ?
+              AND status = ?
+              AND IFNULL(summary_path, '') != ''
+            ORDER BY COALESCE(completed_at, created_at) DESC, created_at DESC
+            """,
+            (provider, source_id, source_part, JobStatus.COMPLETED.value),
+        ).fetchall()
+    for row in rows:
+        job = _row_to_job(row)
+        if summary_file_exists(job):
+            return job
+    return None
 
 
 def find_reusable_source(
@@ -834,19 +861,14 @@ def find_reusable_source(
     with connect() as connection:
         rows = connection.execute(
             """
-            SELECT j.*
-            FROM jobs j
-            LEFT JOIN knowledge_reconcile r ON r.job_id = j.id
-            LEFT JOIN knowledge_job_links l ON l.job_id = j.id AND l.unlinked_at IS NULL
-            LEFT JOIN knowledge_documents d ON d.id = l.document_id
-            WHERE j.source_provider = ?
-              AND j.source_id = ?
-              AND j.source_part = ?
-              AND json_extract(j.effective_options_json, '$.task_type') = ?
-              AND IFNULL(r.status, '') != 'purged'
-              AND d.deleted_at IS NULL
-              AND j.status NOT IN (?, ?)
-            ORDER BY CASE WHEN j.status = ? THEN 0 ELSE 1 END, j.created_at DESC
+            SELECT *
+            FROM jobs
+            WHERE source_provider = ?
+              AND source_id = ?
+              AND source_part = ?
+              AND json_extract(effective_options_json, '$.task_type') = ?
+              AND status NOT IN (?, ?)
+            ORDER BY CASE WHEN status = ? THEN 0 ELSE 1 END, created_at DESC
             """,
             (
                 provider,
@@ -865,69 +887,20 @@ def find_reusable_source(
             return job
         if job.id in readable:
             return job
-        if task_type == "distill" and job.transcript:
-            return job
         if task_type == "audio" and job.audio_path and Path(job.audio_path).is_file():
             return job
     return None
 
 
-def find_active_distill_by_bvid(bvid: str) -> Job | None:
-    """Return the newest in-flight distill job by persisted BV or its canonical source URL."""
-    if not bvid:
-        return None
-    placeholders, statuses = _status_filter(TERMINAL_JOB_STATUSES)
-    source_url = canonical_video_url(bvid)
-    with connect() as connection:
-        row = connection.execute(
-            f"""
-            SELECT * FROM jobs
-            WHERE json_extract(effective_options_json, '$.task_type') = 'distill'
-              AND status NOT IN ({placeholders})
-              AND (bvid = ? OR (bvid IS NULL AND url = ?))
-            ORDER BY created_at DESC
-            LIMIT 1
-            """,
-            (*statuses, bvid, source_url),
-        ).fetchone()
-    return _row_to_job(row) if row else None
-
-
 def readable_job_ids(jobs: Collection[Job]) -> dict[str, str]:
-    """Resolve a page of completed summaries without loading the note bodies."""
-    from biri_youyaku.knowledge.artifacts import resolve_stored_path
-
-    completed = {
-        job.id: job for job in jobs
-        if job.status == JobStatus.COMPLETED and job.options.task_type == "summary"
+    """Resolve completed summary jobs whose summary file is readable on disk (document_id = job.id)."""
+    return {
+        job.id: job.id
+        for job in jobs
+        if job.status == JobStatus.COMPLETED
+        and job.options.task_type == "summary"
+        and summary_file_exists(job)
     }
-    if not completed:
-        return {}
-    placeholders = ",".join("?" for _ in completed)
-    with connect() as connection:
-        rows = connection.execute(
-            f"""
-            SELECT j.id, l.document_id, a.storage_path
-            FROM jobs j
-            LEFT JOIN knowledge_job_links l ON l.job_id = j.id
-            LEFT JOIN knowledge_documents d ON d.id = l.document_id
-            LEFT JOIN knowledge_summary_revisions sr ON sr.document_id = d.id AND sr.is_active = 1
-            LEFT JOIN knowledge_artifacts a ON a.id = sr.artifact_id
-            LEFT JOIN knowledge_reconcile r ON r.job_id = j.id
-            WHERE j.id IN ({placeholders}) AND l.unlinked_at IS NULL
-              AND d.deleted_at IS NULL AND IFNULL(r.status, '') != 'purged'
-            """,
-            tuple(completed),
-        ).fetchall()
-    targets = {}
-    for row in rows:
-        job_id = row["id"]
-        if row["document_id"] is None:
-            if summary_file_exists(completed[job_id]):
-                targets[job_id] = job_id
-        elif row["storage_path"] and resolve_stored_path(row["storage_path"]).is_file():
-            targets[job_id] = row["document_id"]
-    return targets
 
 
 def summary_file_exists(job: Job) -> bool:

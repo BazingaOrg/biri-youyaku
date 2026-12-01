@@ -23,10 +23,6 @@ STALE_RUNNING_FAIL_HOURS = 4
 DB_VACUUM_INTERVAL_DAYS = 30
 WAL_CHECKPOINT_INTERVAL_HOURS = 24
 CLEANUP_INTERVAL_SECONDS = 3600
-# 蒸馏 _do_prepare_transcripts 阶段并发获取/转写视频的上限。
-DISTILL_TRANSCRIPT_CONCURRENCY = 3
-# 软删除的文档经过多少天后被 cleanup_loop 永久清除。
-KNOWLEDGE_SOFT_DELETE_DAYS = 30
 
 
 class Settings(BaseSettings):
@@ -90,7 +86,9 @@ class Settings(BaseSettings):
         "generativelanguage.googleapis.com,"
         "api.openai.com,"
         "api.anthropic.com,"
-        "api.x.ai"
+        "api.x.ai,"
+        "openrouter.ai,"
+        "api.siliconflow.cn"
     )
 
     upload_storage_dir: Path = Path("data/imports")
@@ -99,23 +97,12 @@ class Settings(BaseSettings):
     upload_min_free_bytes: int = Field(default=1024 * 1024 * 1024, ge=0)
     audio_storage_dir: Path = Path("data/audio")
     summary_storage_dir: Path = Path("data/summaries")
-    distill_storage_dir: Path = Path("data/distill")
-    # A3 knowledge artifacts: data/knowledge/artifacts/<document_id>/{summary,transcript}/
-    knowledge_storage_dir: Path = Path("data/knowledge")
-    # Rollback switch: when False, register/reconcile no-op (artifacts already written stay).
-    knowledge_register_enabled: bool = True
-    # FTS summary search (available whenever register is on; independent kill switch).
-    knowledge_search_enabled: bool = True
-    # C: raw transcript FTS index (default on; layered retrieve uses it when present).
-    knowledge_transcript_index_enabled: bool = True
-    # D: local consistent backups (sqlite .backup + knowledge artifacts + manifest).
-    knowledge_backup_dir: Path = Path("data/backups")
     db_path: Path = Path("data/biri_youyaku.db")
 
     max_concurrent_jobs: int = Field(default=2, gt=0)
     max_concurrent_summaries: int = Field(default=2, gt=0)
 
-    model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8")
+    model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
 
     @property
     def cors_origins(self) -> list[str]:
@@ -141,9 +128,6 @@ class Settings(BaseSettings):
         "upload_storage_dir",
         "audio_storage_dir",
         "summary_storage_dir",
-        "distill_storage_dir",
-        "knowledge_storage_dir",
-        "knowledge_backup_dir",
         "db_path",
         mode="before",
     )
@@ -155,9 +139,6 @@ class Settings(BaseSettings):
             "upload_storage_dir": Path("data/imports"),
             "audio_storage_dir": Path("data/audio"),
             "summary_storage_dir": Path("data/summaries"),
-            "distill_storage_dir": Path("data/distill"),
-            "knowledge_storage_dir": Path("data/knowledge"),
-            "knowledge_backup_dir": Path("data/backups"),
             "db_path": Path("data/biri_youyaku.db"),
         }
         return defaults[info.field_name]

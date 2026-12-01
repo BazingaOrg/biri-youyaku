@@ -1,6 +1,6 @@
 import {catalogQuery, hrefWithQuery} from './urlState'
 
-export type DocFrom = 'search' | 'catalog' | 'up' | 'tag' | 'task' | 'trash' | 'library'
+export type DocFrom = 'search' | 'catalog' | 'up' | 'tag' | 'task' | 'library'
 
 export interface BackTarget {
   label: string
@@ -8,7 +8,7 @@ export interface BackTarget {
 }
 
 export function readDocFrom(value: string | null | undefined): DocFrom | null {
-  if (value === 'search' || value === 'catalog' || value === 'up' || value === 'tag' || value === 'task' || value === 'trash' || value === 'library') {
+  if (value === 'search' || value === 'catalog' || value === 'up' || value === 'tag' || value === 'task' || value === 'library') {
     return value
   }
   return null
@@ -49,7 +49,6 @@ export function backTarget(params: {
     return {label: tag ? `#${tag}` : '标签', href: hrefWithQuery('/', {tag: tag || null})}
   }
   if (from === 'task') return {label: '任务', href: '/tasks'}
-  if (from === 'trash') return {label: '最近删除', href: '/trash'}
   return {label: '全部笔记', href: '/'}
 }
 

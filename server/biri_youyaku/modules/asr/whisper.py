@@ -24,7 +24,7 @@ def _load_model():
         raise RuntimeError(
             "faster-whisper 依赖未安装，请安装 faster-whisper 后再设置 ASR_MODEL=faster-whisper"
         ) from exc
-    return WhisperModel(settings.sensevoice_model_dir or "small", device=resolve_device())
+    return WhisperModel("small", device=resolve_device())
 
 
 def _run_sync(audio_path: str, language: str | None):

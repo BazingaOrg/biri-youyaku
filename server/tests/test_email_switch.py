@@ -15,7 +15,6 @@ from biri_youyaku.routes import jobs as job_routes
 @pytest.fixture
 def email_job(monkeypatch, tmp_path):
     monkeypatch.setattr(db.settings, "db_path", tmp_path / "jobs.db")
-    monkeypatch.setattr(db.settings, "knowledge_register_enabled", False)
     monkeypatch.setattr(db.settings, "email_enabled", False)
     monkeypatch.setattr(db.settings, "email_webhook_url", "https://worker.example")
     monkeypatch.setattr(db.settings, "email_webhook_token", "test-token")

@@ -1,5 +1,6 @@
 import asyncio
 import base64
+from functools import lru_cache
 import hashlib
 import hmac
 import json
@@ -45,6 +46,7 @@ from biri_youyaku.jobs.runner import (
     retry_job,
     start_job,
 )
+from biri_youyaku.library.index import delete_job_index, delete_job_indexes
 from biri_youyaku.sources.service import fetch_meta as fetch_source_meta
 from biri_youyaku.sources.uploads import SUBTITLE_SUFFIXES
 from biri_youyaku.modules.email.webhook import send as send_email
@@ -61,7 +63,7 @@ _URL_TRAILING_PUNCTUATION = ".,;:!?，。；：！？、）】》」』"
 
 
 class JobOptionsPayload(BaseModel):
-    task_type: Literal["summary", "audio", "distill"] | None = None
+    task_type: Literal["summary", "audio"] | None = None
     language: str | None = None
     force_asr: bool | None = None
     summary_language: str | None = None
@@ -123,18 +125,18 @@ class BulkDeleteExecutePayload(BaseModel):
 _BULK_DELETE_PREVIEW_TTL_MS = 5 * 60 * 1000
 
 
+@lru_cache(maxsize=4)
+def _derive_bulk_delete_secret(seed: str) -> bytes:
+    if seed:
+        return hashlib.pbkdf2_hmac("sha256", seed.encode(), b"bulk-delete", 100_000, dklen=32)
+    return secrets.token_bytes(32)
+
+
 def _get_bulk_delete_signing_secret() -> bytes:
     """Derive a stable signing secret from config so preview tokens survive restarts
     and work across multiple uvicorn workers.  Falls back to a per-process random
     secret when no fingerprint secret is configured (single-worker dev)."""
-    seed = settings.usage_fingerprint_secret or ""
-    if seed:
-        return hashlib.pbkdf2_hmac("sha256", seed.encode(), b"bulk-delete", 100_000, dklen=32)
-    # Back-compat: per-process random (preview tokens die on restart; single-worker only).
-    # Cache on first call so it's stable within a process lifetime.
-    if not hasattr(_get_bulk_delete_signing_secret, "_fallback"):
-        _get_bulk_delete_signing_secret._fallback = secrets.token_bytes(32)  # type: ignore[attr-defined]
-    return _get_bulk_delete_signing_secret._fallback  # type: ignore[attr-defined]
+    return _derive_bulk_delete_secret(settings.usage_fingerprint_secret or "")
 
 
 def _normalize_bulk_delete_filters(payload: BulkDeleteFilterPayload) -> dict[str, str | None]:
@@ -276,9 +278,17 @@ def serialize_job(job: Job, *, lite: bool = False, read_id: str | None = None) -
         "tags": job.tags or [],
     }
     if not lite:
-        from biri_youyaku.knowledge.repo import active_document_id_for_job
-
-        payload["document_id"] = active_document_id_for_job(job.id)
+        payload["document_id"] = (
+            read_id
+            if read_id is not None
+            else (
+                job.id
+                if job.status == JobStatus.COMPLETED
+                and job.options.task_type == "summary"
+                and repo.summary_file_exists(job)
+                else None
+            )
+        )
     if lite:
         payload["summary_available"] = job.summary_path is not None
         if job.transcript is not None:
@@ -350,8 +360,6 @@ async def create_job(request: Request, payload: CreateJobPayload) -> dict:
         raise HTTPException(400, "无法获取内容，请检查链接或稍后重试") from None
     if media.duration > settings.max_video_duration_seconds:
         raise HTTPException(400, "内容时长超过服务器上限")
-    if options.task_type == "distill" and media.provider != "bilibili":
-        raise HTTPException(400, "作者蒸馏仅支持 B 站")
     source_id = media.source_id or media.bvid
     part = str(media.cid) if media.provider == "bilibili" and media.cid is not None else media.source_part or ""
     if not source_id or (media.provider == "bilibili" and media.cid is None):
@@ -459,10 +467,7 @@ async def execute_bulk_delete(payload: BulkDeleteExecutePayload) -> dict:
         cleanup_targets = [
             target for job in jobs for target in collect_job_file_cleanup_targets(job)
         ]
-        # A3: unlink knowledge job links inside the same transaction; never delete artifacts.
-        from biri_youyaku.knowledge import unlink_jobs as knowledge_unlink_jobs
-
-        knowledge_unlink_jobs(job_ids, connection=connection)
+        delete_job_indexes(job_ids, connection=connection)
         deleted_count = repo.delete_jobs_by_ids(job_ids, connection=connection)
         if deleted_count != len(jobs):
             connection.rollback()
@@ -474,7 +479,7 @@ async def execute_bulk_delete(payload: BulkDeleteExecutePayload) -> dict:
         connection.rollback()
         raise
 
-    cleanup_failures = delete_job_file_targets_with_result(cleanup_targets)
+    cleanup_failures = await asyncio.to_thread(delete_job_file_targets_with_result, cleanup_targets)
     if cleanup_failures:
         enqueue_pending_file_cleanup(cleanup_failures)
     for job in jobs:
@@ -670,15 +675,8 @@ async def delete(job_id: str) -> dict:
     if job.status not in RETENTION_DELETE_JOB_STATUSES:
         raise HTTPException(status_code=409, detail="任务进行中，请先取消再删除")
 
-    # A3: unlink knowledge job link; keep knowledge artifacts on disk/DB.
-    try:
-        from biri_youyaku.knowledge import unlink_job as knowledge_unlink_job
-
-        knowledge_unlink_job(job_id)
-    except Exception:
-        # best-effort: never block job delete if knowledge unlink fails
-        logger.warning("knowledge unlink failed for job %s", job_id, exc_info=True)
-    delete_job_files(job)
+    delete_job_index(job_id)
+    await asyncio.to_thread(delete_job_files, job)
 
     deleted = repo.delete_job(job_id)
     if deleted == 0:

@@ -1,6 +1,6 @@
 import {useCallback, useEffect, useMemo, useRef, useState} from 'react'
 import {Link} from 'wouter'
-import {listLibrary, listLibraryTrash, type LibraryListItem} from '../lib/api'
+import {listLibrary, type LibraryListItem} from '../lib/api'
 import {formatDuration, formatSavedDay} from '../lib/format'
 import {Chip} from '../components/Chip'
 import {Button} from '../components/Button'
@@ -32,18 +32,22 @@ export function LibraryPage() {
   const [loadingMore, setLoadingMore] = useState(false)
   const [error, setError] = useState<'initial' | 'partial' | null>(null)
   const [nextCursor, setNextCursor] = useState<string | null>(null)
-  const [trashCount, setTrashCount] = useState(0)
   const [total, setTotal] = useState<number | null>(null)
   const [retryNonce, setRetryNonce] = useState(0)
   const loadedPagesRef = useRef(1)
   const nextCursorRef = useRef<string | null>(null)
+  const generationRef = useRef(0)
+  const loadMoreAbortRef = useRef<AbortController | null>(null)
   const restore = useRef(readViewState(pathname, search))
   const restoredScroll = useRef(false)
   const sentinelRef = useRef<HTMLDivElement | null>(null)
 
   useEffect(() => {
+    const generation = ++generationRef.current
+    loadMoreAbortRef.current?.abort()
+    loadMoreAbortRef.current = null
+    setLoadingMore(false)
     const controller = new AbortController()
-    let active = true
     setLoading(true)
     setError(null)
     void (async () => {
@@ -60,47 +64,43 @@ export function LibraryPage() {
           cursor = page.next_cursor ?? null
           pages += 1
         }
-        if (!active) return
+        if (generation !== generationRef.current) return
         setItems(collected)
         setTotal(page.total)
         loadedPagesRef.current = pages
         nextCursorRef.current = cursor
         setNextCursor(cursor)
       } catch {
-        if (!active || controller.signal.aborted) return
+        if (generation !== generationRef.current || controller.signal.aborted) return
         setItems([])
         setTotal(null)
         setError('initial')
       } finally {
-        if (active) setLoading(false)
+        if (generation === generationRef.current) setLoading(false)
       }
     })()
     return () => {
-      active = false
+      generationRef.current += 1
       controller.abort()
+      loadMoreAbortRef.current?.abort()
+      loadMoreAbortRef.current = null
     }
   }, [tag, up, retryNonce])
-
-  useEffect(() => {
-    let cancelled = false
-    void listLibraryTrash()
-      .then((res) => {
-        if (!cancelled) setTrashCount(res.items.length)
-      })
-      .catch(() => {
-        if (!cancelled) setTrashCount(0)
-      })
-    return () => {
-      cancelled = true
-    }
-  }, [])
 
   const loadMore = useCallback(async () => {
     const cursor = nextCursorRef.current
     if (!cursor || loading || loadingMore) return
+    const generation = generationRef.current
+    loadMoreAbortRef.current?.abort()
+    const controller = new AbortController()
+    loadMoreAbortRef.current = controller
     setLoadingMore(true)
     try {
-      const page = await listLibrary({limit: PAGE_SIZE, cursor, up: up || undefined, tag: tag || undefined})
+      const page = await listLibrary(
+        {limit: PAGE_SIZE, cursor, up: up || undefined, tag: tag || undefined},
+        {signal: controller.signal},
+      )
+      if (generation !== generationRef.current || controller.signal.aborted) return
       setItems((current) => {
         const known = new Set(current.map((item) => item.id))
         return [...current, ...page.items.filter((item) => !known.has(item.id))]
@@ -109,9 +109,11 @@ export function LibraryPage() {
       nextCursorRef.current = page.next_cursor ?? null
       setNextCursor(nextCursorRef.current)
     } catch {
+      if (generation !== generationRef.current || controller.signal.aborted) return
       setError('partial')
     } finally {
-      setLoadingMore(false)
+      if (loadMoreAbortRef.current === controller) loadMoreAbortRef.current = null
+      if (generation === generationRef.current) setLoadingMore(false)
     }
   }, [loading, loadingMore, tag, up])
 
@@ -140,7 +142,9 @@ export function LibraryPage() {
     const map = new Map<string, LibraryListItem[]>()
     for (const item of items) {
       const key = groupLabel(item.saved_at)
-      map.set(key, [...(map.get(key) ?? []), item])
+      const list = map.get(key)
+      if (list) list.push(item)
+      else map.set(key, [item])
     }
     return [...map.entries()]
   }, [items])
@@ -224,11 +228,6 @@ export function LibraryPage() {
             </Button>
             <div ref={sentinelRef} aria-hidden className="h-3" />
           </div>
-        ) : null}
-        {!filtered && trashCount > 0 ? (
-          <Link href="/trash" className="mt-6 inline-flex text-[13px] text-muted hover:text-brand">
-            最近删除 · {trashCount} 篇
-          </Link>
         ) : null}
       </div>
     </div>

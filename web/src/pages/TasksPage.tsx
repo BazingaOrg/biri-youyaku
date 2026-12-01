@@ -2,6 +2,7 @@ import {useCallback, useEffect, useMemo, useRef, useState} from 'react'
 import {Link} from 'wouter'
 import {Trash2} from 'lucide-react'
 import {ApiError, deleteJob, getJob, listJobs, type Job} from '../lib/api'
+import {useRefreshTaskAlerts} from '../hooks/useTaskAlerts'
 import {useTaskDeletion} from '../hooks/useTaskDeletion'
 import {docHref} from '../lib/docNav'
 import {formatDate, formatStatus} from '../lib/format'
@@ -28,6 +29,7 @@ function historyCursor(page: {jobs: Job[]; next_cursor?: string | number | null}
 
 export function TasksPage() {
   const toast = useToast()
+  const refreshTaskAlerts = useRefreshTaskAlerts()
   const [records, setJobs] = useState<Job[]>([])
   const {hidden, schedule} = useTaskDeletion()
   const jobs = useMemo(() => records.filter(job => !hidden.has(job.id)), [records, hidden])
@@ -249,6 +251,9 @@ export function TasksPage() {
     setSelected(failed)
     setDeleting(false)
     setConfirmOpen(false)
+    if (failed.size < targets.length) {
+      void refreshTaskAlerts()
+    }
     if (failed.size === 0) {
       toast.success(`已删除 ${targets.length} 条任务记录`)
       return
@@ -318,14 +323,16 @@ export function TasksPage() {
               const failed = job.status === 'FAILED'
               return (
                 <li key={job.id} className="grid grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-2 border-b border-line py-3">
-                  <input
-                    type="checkbox"
-                    className="size-4 accent-brand disabled:opacity-30"
-                    checked={selected.has(job.id)}
-                    disabled={running}
-                    aria-label={running ? '进行中的任务请先取消再删除' : `选择 ${job.title || job.url}`}
-                    onChange={() => toggleSelected(job.id)}
-                  />
+                  <label className="grid min-h-10 min-w-10 -m-2 cursor-pointer place-items-center">
+                    <input
+                      type="checkbox"
+                      className="size-4 accent-brand disabled:opacity-30"
+                      checked={selected.has(job.id)}
+                      disabled={running}
+                      aria-label={running ? '进行中的任务请先取消再删除' : `选择 ${job.title || job.url}`}
+                      onChange={() => toggleSelected(job.id)}
+                    />
+                  </label>
                   <div className="min-w-0">
                     <Link href={`/jobs/${job.id}`} className="block truncate text-sm font-medium hover:text-brand">
                       {job.title || job.url}

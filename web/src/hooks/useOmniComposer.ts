@@ -3,14 +3,12 @@ import {useLocation} from 'wouter'
 import {
   createJob,
   resolveSource,
-  restoreDocument,
   type JobOptionOverrides,
 } from '../lib/api'
 import {resolvePasteAction, type PasteMatch} from '../lib/pasteAction'
 import {recognizeSourceUrl} from '../lib/sourceUrl'
 import {useRuntimeConfig} from './useRuntimeConfig'
-import {useTaskAlerts} from './useTaskAlerts'
-import {writeActive} from '../lib/activeJob'
+import {useRefreshTaskAlerts} from './useTaskAlerts'
 import {useToast} from '../components/ToastProvider'
 import {hrefWithQuery} from '../lib/urlState'
 import {docHref} from '../lib/docNav'
@@ -20,11 +18,10 @@ export function useOmniComposer(initialValue = '') {
   const [, navigate] = useLocation()
   const toast = useToast()
   const runtime = useRuntimeConfig()
-  const {refresh: refreshTaskAlerts} = useTaskAlerts()
+  const refreshTaskAlerts = useRefreshTaskAlerts()
   const [value, setValue] = useState(initialValue)
   const [busy, setBusy] = useState(false)
   const [existing, setExisting] = useState<PasteMatch | null>(null)
-  const [trashed, setTrashed] = useState<PasteMatch | null>(null)
   const [activeJobId, setActiveJobId] = useState<string | null>(null)
   const [sourceState, setSourceState] = useState<'idle' | 'resolving' | 'error'>('idle')
 
@@ -38,7 +35,6 @@ export function useOmniComposer(initialValue = '') {
   useEffect(() => {
     if (!canonicalUrl) {
       setExisting(null)
-      setTrashed(null)
       setActiveJobId(null)
       setSourceState('idle')
       return
@@ -46,23 +42,21 @@ export function useOmniComposer(initialValue = '') {
     let cancelled = false
     const controller = new AbortController()
     setExisting(null)
-    setTrashed(null)
     setActiveJobId(null)
     setSourceState('resolving')
     const timer = window.setTimeout(() => void (async () => {
       try {
         const resolved = await resolveSource(canonicalUrl, {signal: controller.signal})
         if (cancelled) return
-        const trashHit = resolved.trashed ? {documentId: resolved.trashed.document_id, title: resolved.trashed.title, daysLeft: resolved.trashed.days_left} : null
-        const liveHit = resolved.existing ? {documentId: resolved.existing.document_id, title: resolved.existing.title, savedAt: resolved.existing.saved_at} : null
-        setTrashed(trashHit)
-        setExisting(trashHit ? null : liveHit)
+        const liveHit = resolved.existing
+          ? {documentId: resolved.existing.document_id, title: resolved.existing.title, savedAt: resolved.existing.saved_at}
+          : null
+        setExisting(liveHit)
         setActiveJobId(resolved.active_job_id)
         setSourceState('idle')
       } catch {
         if (!cancelled) {
           setExisting(null)
-          setTrashed(null)
           setActiveJobId(null)
           setSourceState('error')
         }
@@ -76,8 +70,8 @@ export function useOmniComposer(initialValue = '') {
   }, [canonicalUrl])
 
   const action = useMemo(
-    () => resolvePasteAction({isLink, existing, trashed}),
-    [existing, isLink, trashed],
+    () => resolvePasteAction({isLink, existing}),
+    [existing, isLink],
   )
 
   const newSummaryOptions = useCallback((): Partial<JobOptionOverrides> => {
@@ -107,7 +101,6 @@ export function useOmniComposer(initialValue = '') {
         navigate(docHref(readId))
         return
       }
-      writeActive({jobId: response.job_id, url})
       void refreshTaskAlerts()
       navigate(`/jobs/${response.job_id}`)
     } catch (err) {
@@ -117,29 +110,10 @@ export function useOmniComposer(initialValue = '') {
     }
   }, [activeJobId, navigate, newSummaryOptions, refreshTaskAlerts, toast, value])
 
-  const restore = useCallback(
-    async (documentId: string) => {
-      setBusy(true)
-      try {
-        await restoreDocument(documentId)
-        toast.success('已恢复笔记')
-        navigate(`/doc/${documentId}`)
-      } catch (err) {
-        toast.error('恢复失败', err instanceof Error ? err.message : '请重试')
-      } finally {
-        setBusy(false)
-      }
-    },
-    [navigate, toast],
-  )
-
   const submit = useCallback(async () => {
     const trimmed = value.trim()
     if (!trimmed) return
-    if (action.kind === 'trashed' && action.trashed) {
-      await restore(action.trashed.documentId)
-      return
-    }
+    if (isLink && sourceState === 'resolving') return
     if (action.kind === 'existing' && action.existing) {
       navigate(`/doc/${action.existing.documentId}`)
       return
@@ -153,7 +127,7 @@ export function useOmniComposer(initialValue = '') {
       return
     }
     navigate(hrefWithQuery('/search', {q: trimmed, scope: 'all'}))
-  }, [action, generate, navigate, restore, toast, value])
+  }, [action, generate, isLink, navigate, sourceState, toast, value])
 
-  return {value, setValue, action, busy, submit, generate, restore, isLink, activeJobId, sourceState}
+  return {value, setValue, action, busy, submit, generate, isLink, activeJobId, sourceState}
 }

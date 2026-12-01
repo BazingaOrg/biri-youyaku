@@ -24,6 +24,38 @@ function highlightPatterns(query: string, mode: SearchHighlightMode) {
   })
 }
 
+interface CompiledHighlight {
+  splitPattern: RegExp
+  matchPatterns: RegExp[]
+}
+
+const REGEX_CACHE_LIMIT = 64
+const regexCache = new Map<string, CompiledHighlight | null>()
+
+function getCompiledHighlight(query: string, mode: SearchHighlightMode): CompiledHighlight | null {
+  const key = `${mode}\0${query}`
+  const cached = regexCache.get(key)
+  if (cached !== undefined) {
+    regexCache.delete(key)
+    regexCache.set(key, cached)
+    return cached
+  }
+  const patterns = highlightPatterns(query, mode)
+  const compiled =
+    patterns.length === 0
+      ? null
+      : {
+          splitPattern: new RegExp(`(${patterns.join('|')})`, 'giu'),
+          matchPatterns: patterns.map((pattern) => new RegExp(`^(?:${pattern})$`, 'iu')),
+        }
+  if (regexCache.size >= REGEX_CACHE_LIMIT) {
+    const oldest = regexCache.keys().next().value
+    if (oldest !== undefined) regexCache.delete(oldest)
+  }
+  regexCache.set(key, compiled)
+  return compiled
+}
+
 export function includesSearchQuery(text: string | null | undefined, query: string) {
   const needle = query.trim().toLocaleLowerCase()
   return Boolean(needle && (text ?? '').toLocaleLowerCase().includes(needle))
@@ -34,15 +66,13 @@ export function splitSearchHighlights(
   query: string,
   mode: SearchHighlightMode = 'literal',
 ): SearchHighlightPart[] {
-  const patterns = highlightPatterns(query, mode)
-  if (patterns.length === 0) return [{text, highlighted: false}]
-  const splitPattern = new RegExp(`(${patterns.join('|')})`, 'giu')
-  const matchPatterns = patterns.map((pattern) => new RegExp(`^(?:${pattern})$`, 'iu'))
+  const compiled = getCompiledHighlight(query, mode)
+  if (!compiled) return [{text, highlighted: false}]
   return text
-    .split(splitPattern)
+    .split(compiled.splitPattern)
     .filter(Boolean)
     .map((part) => ({
       text: part,
-      highlighted: matchPatterns.some((pattern) => pattern.test(part)),
+      highlighted: compiled.matchPatterns.some((pattern) => pattern.test(part)),
     }))
 }

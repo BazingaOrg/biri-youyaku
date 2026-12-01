@@ -9,7 +9,8 @@ test('completed job delegates full reading to the formal document page', async (
   assert.match(doneSource, /docHref\(job.document_id \|\| job.id, \{from: 'task'\}\)/)
   assert.doesNotMatch(doneSource, /SummaryTabs/)
   assert.doesNotMatch(doneSource, /复制总结全文/)
-  assert.match(documentSource, /<LazyMarkdown markdown=\{markdown\} \/>/)
+  assert.match(documentSource, /<LazyMarkdown markdown=\{markdown\} query=\{q\} injectHeadingIds \/>/)
+  assert.doesNotMatch(documentSource, /import \{MarkdownContent\}/)
   assert.match(documentSource, /transcriptToPlainText\(cues\)/)
 })
 

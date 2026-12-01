@@ -1,36 +1,35 @@
-"""Document-aggregated library search (metadata LIKE + FTS, newest summaries first)."""
+"""Lightweight FTS5 library search over job_search_fts + jobs."""
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+import re
 from typing import Any
 
-from biri_youyaku.config import settings
 from biri_youyaku.db import connect
 from biri_youyaku.jobs.model import JobStatus
-from biri_youyaku.knowledge.search import escape_fts_query, make_snippet
 from biri_youyaku.library.util import (
     CursorError,
     bvid_exact_match,
+    cues_from_transcript_json,
     decode_cursor,
     encode_cursor,
+    extract_tldr,
     like_contains,
     parse_tags,
 )
+from biri_youyaku.modules.storage import summary as summary_storage
 
 SCOPES = frozenset({"all", "notes", "subs"})
 _DEFAULT_LIMIT = 20
 _MAX_LIMIT = 50
-_HITS_PER_GROUP = 2
-_DOCUMENT_GENERATED_AT = """
-    COALESCE((
-        SELECT COALESCE(j.completed_at, sr.created_at)
-        FROM knowledge_summary_revisions sr
-        LEFT JOIN jobs j ON j.id = sr.source_job_id
-        WHERE sr.document_id = d.id AND sr.is_active = 1
-        ORDER BY sr.created_at DESC, sr.id LIMIT 1
-    ), d.created_at)
-"""
+_SNIPPET_MAX = 160
+_MAX_SUB_HITS = 2
+_QUERY_TOKEN_RE = re.compile(
+    r"[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]|[^\W_\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]+",
+    re.UNICODE,
+)
+_MATCH_SEPARATOR = r"[\W_]*"
+_FTS_OPERATORS = frozenset({"AND", "OR", "NOT", "NEAR"})
 
 
 class SearchError(Exception):
@@ -40,49 +39,141 @@ class SearchError(Exception):
         self.message = message
 
 
-@dataclass
-class _Hit:
-    kind: str
-    chunk_ord: int
-    heading_path: str | None
-    start_sec: float | None
-    end_sec: float | None
-    chunk_text: str
+def _safe_token(token: str) -> str:
+    return token.replace('"', '""')
 
 
-@dataclass
-class _Group:
-    key: str
-    kind: str
-    document_id: str | None
-    job_id: str | None
-    title: str | None
-    author: str | None
-    provider: str
-    source_id: str | None
-    source_part: str
-    mid: Any
-    bvid: str | None
-    cid: Any
-    source_url: str | None
-    saved_at: int
-    tags: list[str]
-    tldr: str | None
-    duration: Any
-    legacy: bool
-    legacy_reason: str | None
-    match_title: bool = False
-    match_author: bool = False
-    match_bvid: bool = False
-    match_source: bool = False
-    match_tags: list[str] = field(default_factory=list)
-    notes_hits: list[_Hit] = field(default_factory=list)
-    subs_hits: list[_Hit] = field(default_factory=list)
-    notes_count: int = 0
-    subs_count: int = 0
+def _query_token_groups(query: str) -> list[list[str]]:
+    raw = (query or "").strip()
+    if not raw:
+        return []
+    parts = re.split(r"\s+", raw) if re.search(r"\s", raw) else [raw]
+    groups: list[list[str]] = []
+    for part in parts:
+        tokens = [token for token in _QUERY_TOKEN_RE.findall(part) if token not in _FTS_OPERATORS]
+        if tokens:
+            groups.append(tokens)
+    return groups
 
-    def sort_tuple(self) -> tuple[int, str]:
-        return (-self.saved_at, self.key)
+
+def _query_match_patterns(query: str) -> list[re.Pattern[str]]:
+    return [
+        re.compile(_MATCH_SEPARATOR.join(re.escape(token) for token in group), re.IGNORECASE)
+        for group in _query_token_groups(query)
+    ]
+
+
+def escape_fts_query(query: str) -> str:
+    """Build a safe FTS5 MATCH expression from user text."""
+    raw = (query or "").strip()
+    groups = _query_token_groups(raw)
+    if not groups:
+        return ""
+    return " ".join(f'"{" ".join(_safe_token(token) for token in group)}"' for group in groups)
+
+
+def make_snippet(text: str, *, query: str = "", max_len: int = _SNIPPET_MAX) -> str:
+    body = (text or "").strip()
+    if len(body) <= max_len:
+        return body
+    matches = [
+        match.start() for pattern in _query_match_patterns(query) if (match := pattern.search(body))
+    ]
+    if not matches:
+        return body[: max_len - 1].rstrip() + "…"
+    match_at = min(matches)
+    start = max(0, match_at - max_len // 3)
+    end = min(len(body), start + max_len)
+    start = max(0, end - max_len)
+    snippet = body[start:end].strip()
+    return f"{'…' if start else ''}{snippet}{'…' if end < len(body) else ''}"
+
+
+def _scoped_fts_expr(match_expr: str, scope: str) -> str:
+    if scope == "notes":
+        return f"{{title author summary}} : ({match_expr})"
+    if scope == "subs":
+        return f"transcript : ({match_expr})"
+    return match_expr
+
+
+def _contains(haystack: str | None, needle: str) -> bool:
+    if not haystack:
+        return False
+    return needle.casefold() in haystack.casefold()
+
+
+def _matches_any_pattern(text: str, patterns: list[re.Pattern[str]]) -> bool:
+    if not text or not patterns:
+        return False
+    return all(pattern.search(text) is not None for pattern in patterns)
+
+
+def _read_summary_markdown(summary_path: str | None) -> str | None:
+    if not summary_path:
+        return None
+    path = summary_storage.resolve_stored_path(summary_path)
+    try:
+        if not path.is_file():
+            return None
+        return path.read_text(encoding="utf-8")
+    except OSError:
+        return None
+
+
+def _build_hits(
+    *,
+    query: str,
+    scope: str,
+    markdown: str,
+    transcript_json: Any,
+) -> list[dict[str, Any]]:
+    patterns = _query_match_patterns(query)
+    hits: list[dict[str, Any]] = []
+
+    if scope in {"all", "notes"} and markdown and _matches_any_pattern(markdown, patterns):
+        hits.append(
+            {
+                "kind": "note",
+                "snippet": make_snippet(markdown, query=query),
+            }
+        )
+
+    if scope in {"all", "subs"}:
+        cues = cues_from_transcript_json(transcript_json)
+        sub_hits: list[dict[str, Any]] = []
+        for cue in cues:
+            text = cue["text"]
+            if _matches_any_pattern(text, patterns) or _contains(text, query):
+                sub_hits.append(
+                    {
+                        "kind": "sub",
+                        "snippet": make_snippet(text, query=query),
+                        "start_sec": cue["start"],
+                        "end_sec": cue["end"],
+                    }
+                )
+                if len(sub_hits) >= _MAX_SUB_HITS:
+                    break
+        if not sub_hits and cues:
+            # Multi-word query may span adjacent cues.
+            joined = " ".join(cue["text"] for cue in cues)
+            if _matches_any_pattern(joined, patterns):
+                first_start = None
+                for cue in cues:
+                    if any(p.search(cue["text"]) for p in patterns):
+                        first_start = cue["start"]
+                        break
+                sub_hits.append(
+                    {
+                        "kind": "sub",
+                        "snippet": make_snippet(joined, query=query),
+                        "start_sec": first_start,
+                    }
+                )
+        hits.extend(sub_hits)
+
+    return hits
 
 
 def search_library(
@@ -99,426 +190,168 @@ def search_library(
     if scope_key not in SCOPES:
         raise SearchError("scope 必须是 all、notes 或 subs", status_code=400)
     page_size = _DEFAULT_LIMIT if limit is None else max(1, min(int(limit), _MAX_LIMIT))
+
     try:
         cursor_payload = decode_cursor(cursor)
     except CursorError as exc:
         raise SearchError("cursor 无效", status_code=400) from exc
 
-    groups: dict[str, _Group] = {}
-    partial: list[str] = []
-    register_on = bool(settings.knowledge_register_enabled)
-    want_notes = scope_key in {"all", "notes"}
-    want_subs = scope_key in {"all", "subs"}
-    notes_map: dict[str, dict[str, Any]] = {}
-    subs_map: dict[str, dict[str, Any]] = {}
-    match_expr = escape_fts_query(query)
-    if register_on and match_expr:
-        if want_notes:
-            try:
-                notes_map = query_notes_fts(match_expr)
-            except Exception:
-                partial.append("notes")
-                notes_map = {}
-        if want_subs:
-            try:
-                subs_map = query_subs_fts(match_expr)
-            except Exception:
-                partial.append("subs")
-                subs_map = {}
-    elif not register_on and want_subs:
-        partial.append("subs")
-
-    if scope_key != "subs" or "subs" in partial:
-        for row in _query_document_metadata(query, include_deleted=False):
-            group = _group_from_document_row(row, query)
-            groups[group.key] = group
-    if scope_key != "subs":
-        for row in _query_legacy_job_metadata(query, register_on=register_on):
-            group = _group_from_job_row(row, query)
-            groups[group.key] = group
-
-    fts_ids = set(notes_map) | set(subs_map)
-    missing_ids = [document_id for document_id in fts_ids if f"d:{document_id}" not in groups]
-    # Bound SQL parameters even when a broad subtitle search hits the entire library.
-    for offset in range(0, len(missing_ids), 500):
-        for row in _load_documents(missing_ids[offset : offset + 500]):
-            group = _group_from_document_row(row, query)
-            groups[group.key] = group
-
-    for document_id, payload in notes_map.items():
-        group = groups.get(f"d:{document_id}")
-        if group is None:
-            continue
-        group.notes_hits = payload["hits"]
-        group.notes_count = payload["count"]
-
-    for document_id, payload in subs_map.items():
-        group = groups.get(f"d:{document_id}")
-        if group is None:
-            continue
-        group.subs_hits = payload["hits"]
-        group.subs_count = payload["count"]
-
-    ranked = sorted(groups.values(), key=_Group.sort_tuple)
-
-    start = 0
+    cursor_at: int | None = None
+    cursor_id: str | None = None
     if cursor_payload is not None:
         try:
-            prefix = "j" if cursor_payload.get("k") == "j" else "d"
-            boundary = (-int(cursor_payload["at"]), f"{prefix}:{cursor_payload['id']}")
+            cursor_at = int(cursor_payload["at"])
+            cursor_id = str(cursor_payload["id"])
         except (KeyError, TypeError, ValueError) as exc:
             raise SearchError("cursor 无效", status_code=400) from exc
-        start = next((i for i, group in enumerate(ranked) if group.sort_tuple() > boundary), len(ranked))
 
-    page = ranked[start : start + page_size]
-    next_cursor = None
-    if start + page_size < len(ranked) and page:
-        last = page[-1]
-        next_cursor = encode_cursor(
+    matched_ids: set[str] = set()
+    match_expr = escape_fts_query(query)
+    if match_expr:
+        scoped_expr = _scoped_fts_expr(match_expr, scope_key)
+        try:
+            with connect() as connection:
+                fts_rows = connection.execute(
+                    """
+                    SELECT f.job_id
+                    FROM job_search_fts f
+                    JOIN jobs j ON j.id = f.job_id
+                    WHERE job_search_fts MATCH ?
+                      AND j.status = ?
+                      AND IFNULL(j.summary_path, '') != ''
+                    """,
+                    (scoped_expr, JobStatus.COMPLETED.value),
+                ).fetchall()
+            matched_ids.update(row["job_id"] for row in fts_rows)
+        except Exception:
+            pass
+
+    if scope_key != "subs":
+        pattern = like_contains(query)
+        with connect() as connection:
+            meta_rows = connection.execute(
+                """
+                SELECT j.id
+                FROM jobs j
+                WHERE j.status = ?
+                  AND IFNULL(j.summary_path, '') != ''
+                  AND (
+                    IFNULL(j.title, '') LIKE ? ESCAPE '\\'
+                    OR IFNULL(j.author, '') LIKE ? ESCAPE '\\'
+                    OR IFNULL(j.bvid, '') LIKE ? ESCAPE '\\'
+                    OR IFNULL(j.source_id, '') LIKE ? ESCAPE '\\'
+                    OR IFNULL(j.tags_json, '') LIKE ? ESCAPE '\\'
+                  )
+                """,
+                (JobStatus.COMPLETED.value, pattern, pattern, pattern, pattern, pattern),
+            ).fetchall()
+        matched_ids.update(row["id"] for row in meta_rows)
+
+    if not matched_ids:
+        return {
+            "ok": True,
+            "query": query,
+            "scope": scope_key,
+            "next_cursor": None,
+            "has_more": False,
+            "groups": [],
+        }
+
+    rows: list[Any] = []
+    id_list = list(matched_ids)
+    with connect() as connection:
+        for offset in range(0, len(id_list), 500):
+            batch = id_list[offset : offset + 500]
+            placeholders = ",".join("?" for _ in batch)
+            rows.extend(
+                connection.execute(
+                    f"""
+                    SELECT
+                      id, url, source_provider, source_id, source_part,
+                      bvid, cid, mid, title, author, duration,
+                      transcript_json, summary_path, tags_json,
+                      created_at, updated_at, completed_at
+                    FROM jobs
+                    WHERE id IN ({placeholders})
+                      AND status = ?
+                      AND IFNULL(summary_path, '') != ''
+                    """,
+                    [*batch, JobStatus.COMPLETED.value],
+                ).fetchall()
+            )
+
+    # Order by updated_at DESC, id DESC
+    rows.sort(key=lambda r: (r["updated_at"] or 0, r["id"]), reverse=True)
+
+    if cursor_at is not None and cursor_id is not None:
+        rows = [
+            row
+            for row in rows
+            if (row["updated_at"] or 0) < cursor_at
+            or ((row["updated_at"] or 0) == cursor_at and row["id"] < cursor_id)
+        ]
+
+    groups: list[dict[str, Any]] = []
+    for row in rows:
+        markdown = _read_summary_markdown(row["summary_path"])
+        if markdown is None:
+            continue
+        tags = parse_tags(row["tags_json"])
+        hits = _build_hits(
+            query=query,
+            scope=scope_key,
+            markdown=markdown,
+            transcript_json=row["transcript_json"],
+        )
+        job_id = row["id"]
+        saved_at = row["completed_at"] or row["created_at"]
+        groups.append(
             {
-                "id": last.document_id or last.job_id,
-                "k": "j" if last.legacy else "d",
-                "at": last.saved_at or 0,
+                "document_id": job_id,
+                "job_id": job_id,
+                "title": row["title"],
+                "author": row["author"],
+                "mid": row["mid"],
+                "provider": row["source_provider"] or "bilibili",
+                "source_id": row["source_id"],
+                "source_part": row["source_part"] or "",
+                "bvid": row["bvid"],
+                "cid": row["cid"],
+                "source_url": row["url"],
+                "duration": row["duration"],
+                "tags": tags,
+                "tldr": extract_tldr(markdown),
+                "saved_at": saved_at,
+                "updated_at": row["updated_at"],
+                "match": {
+                    "title": _contains(row["title"], query),
+                    "author": _contains(row["author"], query),
+                    "bvid": bvid_exact_match(query, row["bvid"]),
+                    "source_id": bool(
+                        (row["source_provider"] or "bilibili") != "bilibili"
+                        and row["source_id"]
+                        and query.casefold() == str(row["source_id"]).casefold()
+                    ),
+                    "tags": [t for t in tags if _contains(t, query)],
+                },
+                "hits": hits,
             }
         )
+        if len(groups) > page_size:
+            break
+
+    has_more = len(groups) > page_size
+    next_cursor = None
+    if has_more:
+        groups = groups[:page_size]
+        last = groups[-1]
+        next_cursor = encode_cursor({"at": last["updated_at"] or 0, "id": last["job_id"]})
 
     return {
         "ok": True,
         "query": query,
         "scope": scope_key,
-        "partial": partial,
         "next_cursor": next_cursor,
-        "groups": [_group_to_dict(group, query) for group in page],
-    }
-
-
-def _contains(haystack: str | None, needle: str) -> bool:
-    if not haystack:
-        return False
-    return needle.casefold() in haystack.casefold()
-
-
-def _apply_match(group: _Group, query: str) -> None:
-    group.match_title = _contains(group.title, query)
-    group.match_author = _contains(group.author, query)
-    group.match_bvid = bvid_exact_match(query, group.bvid)
-    group.match_source = bool(
-        group.provider != "bilibili"
-        and group.source_id
-        and query.casefold() == group.source_id.casefold()
-    )
-    group.match_tags = [tag for tag in group.tags if _contains(tag, query)]
-
-
-def _group_from_document_row(row: Any, query: str) -> _Group:
-    group = _Group(
-        key=f"d:{row['id']}",
-        kind="document",
-        document_id=row["id"],
-        job_id=row["job_id"],
-        title=row["title"],
-        author=row["author"],
-        provider=row["provider"],
-        source_id=row["source_id"],
-        source_part=row["source_part"],
-        mid=row["mid"],
-        bvid=row["bvid"],
-        cid=row["cid"],
-        source_url=row["source_url"],
-        saved_at=int(row["saved_at"] or 0),
-        tags=parse_tags(row["tags_json"]),
-        tldr=row["tldr"],
-        duration=row["duration"],
-        legacy=False,
-        legacy_reason=None,
-    )
-    _apply_match(group, query)
-    return group
-
-
-def _group_from_job_row(row: Any, query: str) -> _Group:
-    reason = row["legacy_reason"]
-    if not settings.knowledge_register_enabled and not reason:
-        reason = "knowledge_register_disabled"
-    group = _Group(
-        key=f"j:{row['job_id']}",
-        kind="legacy_job",
-        document_id=None,
-        job_id=row["job_id"],
-        title=row["title"],
-        author=row["author"],
-        provider=row["provider"],
-        source_id=row["source_id"],
-        source_part=row["source_part"],
-        mid=row["mid"],
-        bvid=row["bvid"],
-        cid=row["cid"],
-        source_url=row["source_url"],
-        saved_at=int(row["saved_at"] or 0),
-        tags=parse_tags(row["tags_json"]),
-        tldr=None,
-        duration=row["duration"],
-        legacy=True,
-        legacy_reason=reason,
-    )
-    _apply_match(group, query)
-    return group
-
-
-def _load_documents(document_ids: list[str]) -> list[Any]:
-    if not document_ids:
-        return []
-    placeholders = ",".join("?" for _ in document_ids)
-    sql = f"""
-        SELECT
-          d.id AS id,
-          d.title AS title,
-          d.author AS author,
-          d.provider AS provider,
-          d.source_id AS source_id,
-          d.source_part AS source_part,
-          d.mid AS mid,
-          d.external_bvid AS bvid,
-          d.external_cid AS cid,
-          d.duration AS duration,
-          d.tags_json AS tags_json,
-          d.tldr AS tldr,
-          {_DOCUMENT_GENERATED_AT} AS saved_at,
-          d.source_url AS source_url,
-          (
-            SELECT l.job_id FROM knowledge_job_links l
-            WHERE l.document_id = d.id AND l.unlinked_at IS NULL
-            ORDER BY l.linked_at DESC LIMIT 1
-          ) AS job_id
-        FROM knowledge_documents d
-        WHERE d.deleted_at IS NULL AND d.id IN ({placeholders})
-    """
-    with connect() as connection:
-        return list(connection.execute(sql, document_ids).fetchall())
-
-
-def _meta_like_clause(columns: list[str]) -> str:
-    return " OR ".join(f"{col} LIKE ? ESCAPE '\\'" for col in columns)
-
-
-def _query_document_metadata(query: str, *, include_deleted: bool) -> list[Any]:
-    pattern = like_contains(query)
-    where = []
-    if not include_deleted:
-        where.append("d.deleted_at IS NULL")
-    like_sql = _meta_like_clause(
-        [
-            "IFNULL(d.title, '')",
-            "IFNULL(d.author, '')",
-            "IFNULL(d.external_bvid, '')",
-            "IFNULL(d.source_id, '')",
-            "IFNULL(d.tags_json, '')",
-        ]
-    )
-    where.append(f"({like_sql})")
-    sql = f"""
-        SELECT
-          d.id AS id,
-          d.title AS title,
-          d.author AS author,
-          d.provider AS provider,
-          d.source_id AS source_id,
-          d.source_part AS source_part,
-          d.mid AS mid,
-          d.external_bvid AS bvid,
-          d.external_cid AS cid,
-          d.duration AS duration,
-          d.tags_json AS tags_json,
-          d.tldr AS tldr,
-          {_DOCUMENT_GENERATED_AT} AS saved_at,
-          d.source_url AS source_url,
-          (
-            SELECT l.job_id FROM knowledge_job_links l
-            WHERE l.document_id = d.id AND l.unlinked_at IS NULL
-            ORDER BY l.linked_at DESC LIMIT 1
-          ) AS job_id
-        FROM knowledge_documents d
-        WHERE {' AND '.join(where)}
-    """
-    params = [pattern, pattern, pattern, pattern, pattern]
-    with connect() as connection:
-        return list(connection.execute(sql, params).fetchall())
-
-
-def _query_legacy_job_metadata(query: str, *, register_on: bool) -> list[Any]:
-    pattern = like_contains(query)
-    where = [
-        "j.status = ?",
-        "IFNULL(j.summary_path, '') != ''",
-        "IFNULL(r.status, '') != 'purged'",
-    ]
-    params: list[Any] = [JobStatus.COMPLETED.value]
-    if register_on:
-        where.append("l.job_id IS NULL")
-    like_sql = _meta_like_clause(
-        [
-            "IFNULL(j.title, '')",
-            "IFNULL(j.author, '')",
-            "IFNULL(j.bvid, '')",
-            "IFNULL(j.source_id, '')",
-            "IFNULL(j.tags_json, '')",
-        ]
-    )
-    where.append(f"({like_sql})")
-    params.extend([pattern, pattern, pattern, pattern, pattern])
-    sql = f"""
-        SELECT
-          j.id AS job_id,
-          j.title AS title,
-          j.author AS author,
-          j.source_provider AS provider,
-          j.source_id AS source_id,
-          j.source_part AS source_part,
-          j.mid AS mid,
-          j.bvid AS bvid,
-          j.cid AS cid,
-          j.duration AS duration,
-          j.tags_json AS tags_json,
-          j.url AS source_url,
-          COALESCE(j.completed_at, j.created_at) AS saved_at,
-          r.reason AS legacy_reason
-        FROM jobs j
-        LEFT JOIN knowledge_job_links l ON l.job_id = j.id
-        LEFT JOIN knowledge_reconcile r ON r.job_id = j.id
-        WHERE {' AND '.join(where)}
-    """
-    with connect() as connection:
-        return list(connection.execute(sql, params).fetchall())
-
-
-def query_notes_fts(match_expr: str) -> dict[str, dict[str, Any]]:
-    sql = """
-        WITH matched AS (
-          SELECT
-            c.document_id AS document_id,
-            c.chunk_ord AS chunk_ord,
-            c.heading_path AS heading_path,
-            c.start_sec AS start_sec,
-            c.chunk_text AS chunk_text,
-            COUNT(*) OVER (PARTITION BY c.document_id) AS hit_count,
-            ROW_NUMBER() OVER (
-              PARTITION BY c.document_id
-              ORDER BY c.chunk_ord ASC
-            ) AS rn
-          FROM knowledge_rag_chunks_fts f
-          JOIN knowledge_rag_chunks c ON c.id = f.chunk_id
-          JOIN knowledge_documents d ON d.id = c.document_id AND d.deleted_at IS NULL
-          JOIN knowledge_summary_revisions sr
-            ON sr.id = c.summary_revision_id AND sr.is_active = 1
-          WHERE knowledge_rag_chunks_fts MATCH ?
-        )
-        SELECT document_id, chunk_ord, heading_path, start_sec, chunk_text, hit_count
-        FROM matched
-        WHERE rn <= 2
-    """
-    with connect() as connection:
-        rows = connection.execute(sql, (match_expr,)).fetchall()
-    out: dict[str, dict[str, Any]] = {}
-    for row in rows:
-        document_id = row["document_id"]
-        bucket = out.setdefault(document_id, {"count": int(row["hit_count"] or 0), "hits": []})
-        bucket["hits"].append(
-            _Hit(
-                kind="notes",
-                chunk_ord=int(row["chunk_ord"] or 0),
-                heading_path=row["heading_path"],
-                start_sec=row["start_sec"],
-                end_sec=None,
-                chunk_text=row["chunk_text"] or "",
-            )
-        )
-    return out
-
-
-def query_subs_fts(match_expr: str) -> dict[str, dict[str, Any]]:
-    sql = """
-        WITH matched AS (
-          SELECT
-            c.document_id AS document_id,
-            c.chunk_ord AS chunk_ord,
-            c.start_sec AS start_sec,
-            c.end_sec AS end_sec,
-            c.chunk_text AS chunk_text,
-            COUNT(*) OVER (PARTITION BY c.document_id) AS hit_count,
-            ROW_NUMBER() OVER (
-              PARTITION BY c.document_id
-              ORDER BY c.start_sec ASC, c.chunk_ord ASC
-            ) AS rn
-          FROM knowledge_transcript_chunks_fts f
-          JOIN knowledge_transcript_chunks c ON c.id = f.chunk_id
-          JOIN knowledge_documents d ON d.id = c.document_id AND d.deleted_at IS NULL
-          WHERE knowledge_transcript_chunks_fts MATCH ?
-        )
-        SELECT document_id, chunk_ord, start_sec, end_sec, chunk_text, hit_count
-        FROM matched
-        WHERE rn <= 2
-    """
-    with connect() as connection:
-        rows = connection.execute(sql, (match_expr,)).fetchall()
-    out: dict[str, dict[str, Any]] = {}
-    for row in rows:
-        document_id = row["document_id"]
-        bucket = out.setdefault(document_id, {"count": int(row["hit_count"] or 0), "hits": []})
-        bucket["hits"].append(
-            _Hit(
-                kind="subs",
-                chunk_ord=int(row["chunk_ord"] or 0),
-                heading_path=None,
-                start_sec=row["start_sec"],
-                end_sec=row["end_sec"],
-                chunk_text=row["chunk_text"] or "",
-            )
-        )
-    return out
-
-
-def _group_to_dict(group: _Group, query: str) -> dict[str, Any]:
-    notes_take = group.notes_hits[:_HITS_PER_GROUP]
-    remaining = _HITS_PER_GROUP - len(notes_take)
-    subs_take = group.subs_hits[: max(0, remaining)]
-    hits = notes_take + subs_take
-    more = (group.notes_count > len(notes_take)) or (group.subs_count > len(subs_take))
-    return {
-        "document_id": group.document_id,
-        "job_id": group.job_id,
-        "title": group.title,
-        "author": group.author,
-        "provider": group.provider,
-        "source_id": group.source_id,
-        "source_part": group.source_part,
-        "mid": group.mid,
-        "bvid": group.bvid,
-        "cid": group.cid,
-        "source_url": group.source_url,
-        "saved_at": group.saved_at,
-        "tags": group.tags,
-        "tldr": group.tldr,
-        "duration": group.duration,
-        "legacy": group.legacy,
-        "legacy_reason": group.legacy_reason,
-        "match": {
-            "title": group.match_title,
-            "author": group.match_author,
-            "bvid": group.match_bvid,
-            "source_id": group.match_source,
-            "tags": group.match_tags,
-        },
-        "hits": [
-            {
-                "kind": hit.kind,
-                "chunk_ord": hit.chunk_ord,
-                "heading_path": hit.heading_path,
-                "start_sec": hit.start_sec,
-                "end_sec": hit.end_sec,
-                "snippet": make_snippet(hit.chunk_text, query=query),
-            }
-            for hit in hits
-        ],
-        "hit_counts": {"notes": group.notes_count, "subs": group.subs_count},
-        "more": more,
+        "has_more": has_more,
+        "groups": groups,
     }

@@ -61,26 +61,15 @@ async def test_non_coalesced_overflow_closes_and_wakes_waiting_pop():
 
 
 @pytest.mark.asyncio
-async def test_status_is_shallow_merged_while_pending():
-    subscriber = Subscriber(maxsize=1)
-    await subscriber.push("status", {"status": "DOWNLOADING", "queued": True})
-    await subscriber.push("status", {"status": "DOWNLOADING", "queued": False})
+async def test_status_events_are_delivered_in_fifo_order_without_coalescing():
+    subscriber = Subscriber(maxsize=10)
+    await subscriber.push("status", {"status": "TRANSCRIPT_READY", "subtitle_source": "asr"})
+    await subscriber.push("status", {"status": "SUMMARIZING"})
 
     assert await subscriber.pop() == {
         "event": "status",
-        "data": {"status": "DOWNLOADING", "queued": False},
+        "data": {"status": "TRANSCRIPT_READY", "subtitle_source": "asr"},
     }
-
-
-@pytest.mark.asyncio
-async def test_status_replaces_data_when_stage_changes_while_pending():
-    subscriber = Subscriber(maxsize=1)
-    await subscriber.push(
-        "status",
-        {"status": "QUEUED", "queued": True, "preview": "stale", "error": "stale"},
-    )
-    await subscriber.push("status", {"status": "SUMMARIZING"})
-
     assert await subscriber.pop() == {
         "event": "status",
         "data": {"status": "SUMMARIZING"},

@@ -36,6 +36,13 @@ export function TaskStrips({running, failed}: {running: Job[]; failed: Job[]}) {
           </Link>
         </div>
       ) : null}
+      {running.length > 3 || failed.length > 1 ? (
+        <div className="flex justify-end px-1">
+          <Link href="/tasks" className="text-xs font-medium text-muted hover:text-brand">
+            查看全部 →
+          </Link>
+        </div>
+      ) : null}
     </div>
   )
 }

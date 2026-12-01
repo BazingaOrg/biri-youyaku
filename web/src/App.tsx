@@ -13,7 +13,6 @@ const LibraryPage = lazy(() => import('./pages/LibraryPage').then((m) => ({defau
 const SearchPage = lazy(() => import('./pages/SearchPage').then((m) => ({default: m.SearchPage})))
 const DocumentPage = lazy(() => import('./pages/DocumentPage').then((m) => ({default: m.DocumentPage})))
 const TasksPage = lazy(() => import('./pages/TasksPage').then((m) => ({default: m.TasksPage})))
-const TrashPage = lazy(() => import('./pages/TrashPage').then((m) => ({default: m.TrashPage})))
 const UpPage = lazy(() => import('./pages/UpPage').then((m) => ({default: m.UpPage})))
 
 function KnowledgeRedirect() {
@@ -54,11 +53,6 @@ export default function App() {
               <Route path="/tasks">
                 <Suspense fallback={<Skeleton count={6} />}>
                   <TasksPage />
-                </Suspense>
-              </Route>
-              <Route path="/trash">
-                <Suspense fallback={<Skeleton count={4} />}>
-                  <TrashPage />
                 </Suspense>
               </Route>
               <Route path="/up/:mid">

@@ -1,6 +1,7 @@
 import {useCallback, useEffect, useState} from 'react'
 import {ApiError, deleteJob, type Job} from '../lib/api'
 import {useToast} from '../components/ToastProvider'
+import {useRefreshTaskAlerts} from './useTaskAlerts'
 
 const UNDO_WINDOW_MS = 5000
 // Timers belong to this browser session, so navigating away cannot shorten the undo window.
@@ -13,6 +14,7 @@ function publish(id: string, committed = false) {
 
 export function useTaskDeletion() {
   const toast = useToast()
+  const refreshTaskAlerts = useRefreshTaskAlerts()
   const [hidden, setHidden] = useState(() => new Set(pending.keys()))
   useEffect(() => {
     const onChange = (id: string, committed: boolean) => {
@@ -41,6 +43,7 @@ export function useTaskDeletion() {
       } finally {
         pending.delete(job.id)
         publish(job.id, committed)
+        if (committed) void refreshTaskAlerts()
       }
     }, UNDO_WINDOW_MS)
     pending.set(job.id, timer)
@@ -58,7 +61,7 @@ export function useTaskDeletion() {
         },
       },
     })
-  }, [toast])
+  }, [refreshTaskAlerts, toast])
 
   return {hidden, schedule}
 }

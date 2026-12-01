@@ -22,10 +22,11 @@ from typing import Any
 
 logger = logging.getLogger(__name__)
 
-# 走「最新值覆盖 + 单哨兵」语义的高频事件。其余事件一律按离散 FIFO 处理。
+# 走「最新值覆盖 + 单哨兵」语义的高频事件。其余事件（含 status/meta）一律按离散 FIFO 处理。
 _COALESCED_EVENTS = frozenset(
-    {"status", "summary_chunk", "download_progress", "transcribe_progress", "summary_segment"}
+    {"summary_chunk", "download_progress", "transcribe_progress", "summary_segment"}
 )
+_CLOSED: dict[str, Any] = {"_closed": True}
 
 
 class SubscriberClosed(Exception):
@@ -38,7 +39,7 @@ class Subscriber:
     `queue` 装离散事件 + 各类合并事件的哨兵；`latest` 按事件名存最新一帧 data。
     """
 
-    __slots__ = ("queue", "latest", "_pending", "_deferred", "_closed", "_closed_event")
+    __slots__ = ("queue", "latest", "_pending", "_deferred", "_closed")
 
     def __init__(self, maxsize: int = 100) -> None:
         self.queue: asyncio.Queue[dict[str, Any]] = asyncio.Queue(maxsize=maxsize)
@@ -46,23 +47,13 @@ class Subscriber:
         self._pending: set[str] = set()
         self._deferred: set[str] = set()
         self._closed = False
-        self._closed_event = asyncio.Event()
 
     async def push(self, event: str, data: dict[str, Any]) -> None:
         if self._closed:
             return
         if event in _COALESCED_EVENTS:
             # 覆盖槽；队列里这类事件只保证有一枚哨兵
-            previous = self.latest.get(event)
-            # 同一阶段的 status 可以补充/更新字段；切换阶段时必须整体替换，
-            # 否则 queued/error/preview 等上一阶段字段会泄漏到新阶段。
-            self.latest[event] = (
-                {**previous, **data}
-                if event == "status"
-                and previous is not None
-                and previous.get("status") == data.get("status")
-                else data
-            )
+            self.latest[event] = data
             if event not in self._pending:
                 try:
                     self.queue.put_nowait({"_sentinel": event})
@@ -80,16 +71,21 @@ class Subscriber:
             self.close()
 
     def close(self) -> None:
-        """幂等关闭；event 让正在等待的 pop 即刻苏醒。"""
+        """幂等关闭；向队列放入关闭哨兵（满时淘汰最旧元素）唤醒等待中的 pop。"""
         if self._closed:
             return
         self._closed = True
-        self._closed_event.set()
         try:
-            self.queue.put_nowait({"_closed": True})
+            self.queue.put_nowait(_CLOSED)
         except asyncio.QueueFull:
-            # pop 同时等待 _closed_event，因此即使哨兵无位也能被唤醒。
-            pass
+            try:
+                self.queue.get_nowait()
+            except asyncio.QueueEmpty:
+                pass
+            try:
+                self.queue.put_nowait(_CLOSED)
+            except asyncio.QueueFull:
+                pass
 
     def _flush_deferred(self) -> None:
         while self._deferred and not self._closed and not self.queue.full():
@@ -102,20 +98,10 @@ class Subscriber:
     async def pop(self) -> dict[str, Any]:
         if self._closed:
             raise SubscriberClosed
-        get_task = asyncio.create_task(self.queue.get())
-        close_task = asyncio.create_task(self._closed_event.wait())
-        done, _ = await asyncio.wait((get_task, close_task), return_when=asyncio.FIRST_COMPLETED)
-        if close_task in done:
-            if not get_task.done():
-                get_task.cancel()
-                await asyncio.gather(get_task, return_exceptions=True)
+        msg = await self.queue.get()
+        if self._closed or msg is _CLOSED or msg.get("_closed"):
             raise SubscriberClosed
-        close_task.cancel()
-        await asyncio.gather(close_task, return_exceptions=True)
-        msg = get_task.result()
         self._flush_deferred()
-        if msg.get("_closed"):
-            raise SubscriberClosed
         sentinel = msg.get("_sentinel")
         if sentinel is not None:
             self._pending.discard(sentinel)

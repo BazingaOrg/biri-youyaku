@@ -1,6 +1,6 @@
 import {useState} from 'react'
 import {Link} from 'wouter'
-import {Plus, RotateCw} from 'lucide-react'
+import {RotateCw} from 'lucide-react'
 import {resendEmail, type Job} from '../../lib/api'
 import {useToast} from '../../components/ToastProvider'
 import {useRuntimeConfig} from '../../hooks/useRuntimeConfig'
@@ -10,16 +10,12 @@ import {docHref} from '../../lib/docNav'
 
 interface DoneViewProps {
   job: Job
-  onNew: () => void
-  onOpenHistory: () => void
   onResummarize: () => void
   resummarizeBusy?: boolean
 }
 
 export function DoneView({
   job,
-  onNew,
-  onOpenHistory,
   onResummarize,
   resummarizeBusy = false,
 }: DoneViewProps) {
@@ -51,13 +47,6 @@ export function DoneView({
         >
           <RotateCw size={16} />
           {resummarizeBusy ? '重新生成中…' : '重新生成笔记'}
-        </Button>
-        <Button variant="ghost" onClick={onNew}>
-          <Plus size={16} />
-          新建笔记
-        </Button>
-        <Button variant="ghost" onClick={onOpenHistory}>
-          任务
         </Button>
       </div>
       {!job.summary && !job.document_id ? (

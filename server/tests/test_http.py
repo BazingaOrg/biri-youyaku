@@ -1,5 +1,8 @@
 import logging
 
+import httpx
+import pytest
+
 from biri_youyaku.modules import _http
 
 
@@ -46,3 +49,43 @@ async def test_aclose_all_logs_openai_close_failure_without_api_key(caplog):
     assert "provider=openai" in caplog.text
     assert "base_url=https://api.example/v1" in caplog.text
     assert "timeout=12.5" in caplog.text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status_code", [404, 412])
+async def test_bili_get_does_not_retry_client_4xx_errors(status_code):
+    calls = 0
+
+    class FakeClient:
+        async def get(self, url, **kwargs):
+            nonlocal calls
+            calls += 1
+            request = httpx.Request("GET", url)
+            return httpx.Response(status_code, request=request)
+
+    with pytest.raises(httpx.HTTPStatusError) as exc_info:
+        await _http.bili_get(FakeClient(), "https://api.bilibili.com/test")
+
+    assert exc_info.value.response.status_code == status_code
+    assert calls == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status_code", [429, 502])
+async def test_request_with_retry_retries_429_and_5xx(status_code):
+    calls = 0
+
+    class FakeClient:
+        async def get(self, url, **kwargs):
+            nonlocal calls
+            calls += 1
+            request = httpx.Request("GET", url)
+            if calls == 1:
+                return httpx.Response(status_code, request=request)
+            return httpx.Response(200, request=request, json={"ok": True})
+
+    get = _http.request_with_retry_factory(retries=3, base_backoff=0.0)
+    resp = await get(FakeClient(), "https://api.bilibili.com/test")
+
+    assert resp.status_code == 200
+    assert calls == 2
