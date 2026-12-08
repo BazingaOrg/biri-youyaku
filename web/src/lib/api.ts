@@ -13,7 +13,7 @@ export type JobStatus =
   | 'CANCELED'
 
 export interface JobOptions {
-  task_type: 'summary' | 'audio'
+  task_type: 'summary'
   language: string
   force_asr: boolean
   summary_language: string
@@ -32,7 +32,6 @@ export interface ConfigDefaults extends JobOptions {
   llm_api_key_configured: boolean
   asr_model: string
   asr_language: string
-  audio_download_enabled: boolean
 }
 
 export interface Job {
@@ -202,7 +201,6 @@ export interface SourceResolveResponse {
   source_part: string
   canonical_url: string
   existing: {document_id: string; title: string; saved_at?: number | null} | null
-  trashed: null
   active_job_id: string | null
 }
 
@@ -294,11 +292,6 @@ export function resummarizeJob(jobId: string, options: JobOptionOverrides) {
   })
 }
 
-// 注：后端还有这些 endpoint 前端零调用、对应 client 函数已删（留着会被当成「半成品 API」误用）：
-// POST /v1/jobs/preview、POST /v1/llm/models、POST /v1/jobs/{id}/transcript、
-// POST /v1/jobs/{id}/resume（总结改为服务端自动续跑后不再需要前端驱动）、GET /v1/usage。
-// 真要接入时去 routes/jobs.py / routes/config.py 看签名重新加。
-
 export function getJob(jobId: string, init?: RequestInit & {lite?: boolean}) {
   // init 主要是为了 useJob 透传 AbortController.signal：jobId 切换时取消上一个请求，
   // 避免旧 jobId 的响应晚到覆盖新 jobId 的数据。
@@ -349,6 +342,66 @@ export function deleteJob(jobId: string) {
   return request<{ok: true}>(`/v1/jobs/${jobId}`, {method: 'DELETE'})
 }
 
+export interface BatchVideoItem {
+  url: string
+  bvid?: string
+  title?: string
+  duration?: number
+}
+
+export interface JobBatch {
+  id: string
+  label: string
+  mid: number | null
+  status: 'RUNNING' | 'PAUSED' | 'COMPLETED' | 'CANCELED'
+  created_at: number
+  updated_at: number
+  total: number
+  skipped_count: number
+  completed_count: number
+  failed_count: number
+  canceled_count: number
+  queued_count: number
+  queued_bvids: string[]
+  current_bvid: string | null
+  current_title: string | null
+  current_job_id: string | null
+  pause_reason: string | null
+  pause_on_rate_limit: boolean
+}
+
+export function createJobBatch(params: {
+  items: BatchVideoItem[]
+  label?: string
+  mid?: number | null
+  email_enabled?: boolean
+  pause_on_rate_limit?: boolean
+}) {
+  return request<{ok: true; batch: JobBatch}>('/v1/jobs/batches', {
+    method: 'POST',
+    body: JSON.stringify(params),
+  })
+}
+
+export function listJobBatches(params: {mid?: number} = {}, init?: RequestInit) {
+  const search = new URLSearchParams()
+  if (params.mid != null) search.set('mid', String(params.mid))
+  const suffix = search.toString() ? `?${search.toString()}` : ''
+  return request<{ok: true; batches: JobBatch[]}>(`/v1/jobs/batches${suffix}`, init)
+}
+
+export function pauseJobBatch(batchId: string) {
+  return request<{ok: true; batch: JobBatch}>(`/v1/jobs/batches/${batchId}/pause`, {method: 'POST'})
+}
+
+export function resumeJobBatch(batchId: string) {
+  return request<{ok: true; batch: JobBatch}>(`/v1/jobs/batches/${batchId}/resume`, {method: 'POST'})
+}
+
+export function cancelJobBatch(batchId: string) {
+  return request<{ok: true; batch: JobBatch}>(`/v1/jobs/batches/${batchId}/cancel`, {method: 'POST'})
+}
+
 export interface UpVideo {
   bvid: string
   title: string
@@ -393,10 +446,7 @@ export function getUpVideos(
   return request<UpVideosResponse>(`/v1/up/${mid}/videos?${search.toString()}`, init)
 }
 
-export type LibraryItemKind = 'document' | 'legacy_job'
-
 export interface LibraryListItem {
-  kind: LibraryItemKind
   id: string
   document_id?: string | null
   job_id?: string | null
@@ -413,8 +463,6 @@ export interface LibraryListItem {
   provider?: string | null
   source_id?: string | null
   source_part?: string | null
-  legacy?: boolean
-  legacy_reason?: string | null
 }
 
 export interface LibraryListResponse {
@@ -458,8 +506,6 @@ export interface LibrarySearchGroup {
   tags: string[]
   tldr?: string | null
   duration?: number | null
-  legacy?: boolean
-  legacy_reason?: string | null
   match: LibrarySearchMatch
   hits: LibrarySearchHit[]
   hit_counts: {notes: number; subs: number}
@@ -566,24 +612,19 @@ function unixMaybeMs(value: number | null): number | null {
 function normalizeLibraryItem(raw: unknown): LibraryListItem | null {
   const row = asRecord(raw)
   if (!row) return null
-  const documentId = asString(row.document_id || row.id || row.documentId)
-  const jobId = asString(row.job_id || row.jobId) || null
-  const kind: LibraryItemKind =
-    asString(row.kind) === 'legacy_job' || (asBool(row.legacy) && !documentId)
-      ? 'legacy_job'
-      : 'document'
-  const id = kind === 'legacy_job' ? asString(jobId || row.id) : asString(documentId || row.id)
+  const documentId = asString(row.document_id || row.id)
+  const jobId = asString(row.job_id) || null
+  const id = asString(documentId || jobId || row.id)
   if (!id) return null
   return {
-    kind,
     id,
     document_id: documentId || null,
     job_id: jobId,
     title: asString(row.title) || asString(row.url) || '未命名',
     author: asString(row.author) || null,
     mid: asNumber(row.mid),
-    bvid: asString(row.bvid || row.external_bvid) || null,
-    cid: asNumber(row.cid ?? row.external_cid),
+    bvid: asString(row.bvid) || null,
+    cid: asNumber(row.cid),
     duration: asNumber(row.duration),
     tags: asTags(row.tags ?? row.tags_json),
     tldr: asString(row.tldr) || null,
@@ -592,8 +633,6 @@ function normalizeLibraryItem(raw: unknown): LibraryListItem | null {
     provider: asString(row.provider) || null,
     source_id: asString(row.source_id) || null,
     source_part: asString(row.source_part) || null,
-    legacy: asBool(row.legacy) || kind === 'legacy_job',
-    legacy_reason: asString(row.legacy_reason) || null,
   }
 }
 
@@ -648,8 +687,6 @@ function normalizeSearchGroup(raw: unknown, query: string): LibrarySearchGroup |
     tags: asTags(row.tags ?? row.tags_json),
     tldr: asString(row.tldr) || null,
     duration: asNumber(row.duration),
-    legacy: asBool(row.legacy),
-    legacy_reason: asString(row.legacy_reason) || null,
     match: normalizeSearchMatch(row.match, row, query),
     hits,
     hit_counts: {notes, subs},
@@ -716,13 +753,7 @@ export function listLibrary(
   if (params.tag) search.set('tag', params.tag)
   const suffix = search.toString() ? `?${search.toString()}` : ''
   return request<Record<string, unknown>>(`/v1/library${suffix}`, init).then((payload) => {
-    const itemsRaw = Array.isArray(payload.items)
-      ? payload.items
-      : Array.isArray(payload.documents)
-        ? payload.documents
-        : Array.isArray(payload.results)
-          ? payload.results
-          : []
+    const itemsRaw = Array.isArray(payload.items) ? payload.items : []
     const items = itemsRaw.map(normalizeLibraryItem).filter((item): item is LibraryListItem => item != null)
     return {
       ok: true as const,
@@ -744,7 +775,7 @@ export function searchLibrary(
   if (params.limit) search.set('limit', String(params.limit))
   return request<Record<string, unknown>>(`/v1/library/search?${search.toString()}`, init).then((payload) => {
     const query = asString(payload.query, params.q)
-    const groupsRaw = Array.isArray(payload.groups) ? payload.groups : Array.isArray(payload.results) ? payload.results : []
+    const groupsRaw = Array.isArray(payload.groups) ? payload.groups : []
     const partial = Array.isArray(payload.partial) ? payload.partial.map((item) => asString(item)).filter(Boolean) : []
     const hitCounts = asRecord(payload.hit_counts)
     return {

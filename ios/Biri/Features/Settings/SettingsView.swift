@@ -23,23 +23,6 @@ struct SettingsView: View {
                 }
             }
 
-            Section("内容管理") {
-                NavigationLink {
-                    TrashView()
-                } label: {
-                    Label {
-                        VStack(alignment: .leading) {
-                            Text("回收站")
-                            Text("恢复或彻底删除已移除的笔记")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
-                    } icon: {
-                        Image(systemName: "trash")
-                    }
-                }
-            }
-
             Section("外观") {
                 Picker("外观", selection: $appearance) {
                     ForEach(AppearancePreference.allCases) { preference in

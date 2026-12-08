@@ -312,20 +312,7 @@ struct JobDetailView: View {
                 .disabled(viewModel.isMutating)
             }
 
-            if job.status == .transcriptReady {
-                HStack(spacing: 12) {
-                    Button {
-                        Task { await mutate(.resume) }
-                    } label: {
-                        mutationLabel("继续生成", systemImage: "play.fill")
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .controlSize(.large)
-                    .disabled(viewModel.isMutating)
-
-                    cancelTaskButton
-                }
-            } else if job.status.isActive {
+            if job.status.isActive {
                 cancelTaskButton
             } else if job.status == .canceled {
                 Button(role: .destructive) {
@@ -398,7 +385,6 @@ struct JobDetailView: View {
         switch action {
         case .cancel: await viewModel.cancel(using: service)
         case .retry: await viewModel.retry(using: service)
-        case .resume: await viewModel.resume(using: service)
         case .resummarize: await viewModel.resummarize(using: service)
         case .delete: await viewModel.delete(using: service)
         case .resendEmail: await viewModel.resendEmail(using: service)
@@ -409,7 +395,6 @@ struct JobDetailView: View {
 private enum JobDetailMutation {
     case cancel
     case retry
-    case resume
     case resummarize
     case delete
     case resendEmail

@@ -6,18 +6,31 @@
 
 from __future__ import annotations
 
+import asyncio
 import html
+import random
 import re
+import time
 from dataclasses import dataclass
 from urllib.parse import urlparse
+
+import httpx
 
 from biri_youyaku.modules._cache import ttl_lru
 from biri_youyaku.modules._http import bili_client, bili_get
 from biri_youyaku.modules.bilibili import _guard
 from biri_youyaku.modules.bilibili import meta as bili_meta
+from biri_youyaku.modules.bilibili import wbi
 from biri_youyaku.modules.bilibili.wbi import sign
 
 PAGE_SIZE = 30
+# 相邻两次空间投稿列表请求的最小间隔，避免翻页/并发瞬间触发 B 站 -799 / 412 风控。
+_SPACE_MIN_INTERVAL_SECONDS = 0.8
+# 触发风控后冷却再重试，避免零间隔立刻重打加重 412 封控。
+_RATE_LIMIT_RETRY_DELAY_SECONDS = 1.5
+
+_space_pacing_state: tuple[asyncio.AbstractEventLoop, asyncio.Lock] | None = None
+_last_space_request_at = 0.0
 
 # B 站投稿列表支持的排序：pubdate=最新发布、click=最多播放、stow=最多收藏。
 _VALID_ORDERS = {"pubdate", "click", "stow"}
@@ -43,11 +56,15 @@ _DM_PARAMS: dict[str, object] = {
 
 
 class SpaceRateLimited(RuntimeError):
-    """B 站对投稿列表接口频控（code -799 / -352 等）。"""
+    """B 站对投稿列表接口频控 / 风控（code -799 / -352 / HTTP 412 等）。"""
 
 
 class SpaceFetchError(RuntimeError):
     pass
+
+
+class SpaceUpstreamError(SpaceFetchError):
+    """上游网络超时、连接中断或 HTTP 5xx 等瞬态异常。"""
 
 
 @dataclass(frozen=True)
@@ -145,8 +162,26 @@ def _raise_for_code(payload: dict) -> dict:
     raise SpaceFetchError(message or f"B 站投稿列表接口返回失败（code={code}）")
 
 
-@ttl_lru(maxsize=128, ttl_seconds=300)
+async def _pace_space_request() -> None:
+    """串行节流空间搜索请求，降低短时间连发触发 B 站 412 / -799 的概率。"""
+    global _space_pacing_state, _last_space_request_at
+    if _SPACE_MIN_INTERVAL_SECONDS <= 0:
+        return
+    loop = asyncio.get_running_loop()
+    if _space_pacing_state is None or _space_pacing_state[0] is not loop:
+        _space_pacing_state = (loop, asyncio.Lock())
+    _, lock = _space_pacing_state
+    async with lock:
+        now = time.monotonic()
+        wait = _SPACE_MIN_INTERVAL_SECONDS - (now - _last_space_request_at)
+        if wait > 0:
+            await asyncio.sleep(wait)
+        _last_space_request_at = time.monotonic()
+
+
+@ttl_lru(maxsize=128, ttl_seconds=900)
 async def _fetch_space_search(mid: int, page: int, keyword: str, order: str, auth_key: str) -> dict:
+    await _pace_space_request()
     try:
         w_webid = await _fetch_w_webid(mid, auth_key)
     except Exception:
@@ -164,19 +199,35 @@ async def _fetch_space_search(mid: int, page: int, keyword: str, order: str, aut
         params["w_webid"] = w_webid
     if keyword:
         params["keyword"] = keyword
-    # WBI 的 nav 取 key 仍用已配置 cookie（登录态拿到的 key 更稳）；请求本身走 jar。
-    signed = await sign(params, cookie_header=bili_meta._cookie_header())
-    headers = {
-        "User-Agent": _BROWSER_UA,
-        "Referer": f"https://space.bilibili.com/{mid}/video",
-    }
-    response = await bili_get(
-        bili_client(),
-        "https://api.bilibili.com/x/space/wbi/arc/search",
-        params=signed,
-        headers=headers,
-    )
-    return _raise_for_code(response.json())
+    try:
+        # WBI 的 nav 取 key 优先走共享 jar；未热身时再用已配置 cookie 兜底。
+        signed = await sign(params, cookie_header=bili_meta._cookie_header())
+        headers = {
+            "User-Agent": _BROWSER_UA,
+            "Referer": f"https://space.bilibili.com/{mid}/video",
+            "Origin": "https://space.bilibili.com",
+        }
+        response = await bili_get(
+            bili_client(),
+            "https://api.bilibili.com/x/space/wbi/arc/search",
+            params=signed,
+            headers=headers,
+        )
+        payload = response.json()
+    except httpx.HTTPStatusError as exc:
+        status_code = exc.response.status_code
+        if status_code in (412, 429):
+            raise SpaceRateLimited(f"HTTP {status_code}") from exc
+        raise SpaceUpstreamError(f"B 站投稿列表接口返回 HTTP {status_code}") from exc
+    except (httpx.TimeoutException, httpx.TransportError) as exc:
+        raise SpaceUpstreamError("连接 B 站超时或网络异常，请稍后重试") from exc
+    except ValueError as exc:
+        raise SpaceRateLimited("B 站返回了非 JSON 风控响应") from exc
+    except RuntimeError as exc:
+        raise SpaceUpstreamError(str(exc)) from exc
+    if not isinstance(payload, dict):
+        raise SpaceRateLimited("B 站返回了异常响应格式")
+    return _raise_for_code(payload)
 
 
 async def fetch_up_videos(
@@ -190,11 +241,18 @@ async def fetch_up_videos(
     try:
         data = await _fetch_space_search(mid, page, keyword, order, auth)
     except SpaceRateLimited:
-        # 触发风控时清缓存重新热身（再访问一次空间页拿新的反风控 cookie）后再试一次：
-        # 冷请求经常能过，很多 -352 是上一次状态被标记导致的。
+        # 触发风控时清缓存 + 退避冷却 + 重新热身后再试一次：
+        # 很多 -352 / 412 是会话指纹被标记或短时间连发导致的。
         _fetch_space_search.cache_clear()
         _fetch_w_webid.cache_clear()
-        await _prime_cookies()
+        if hasattr(wbi._fetch_wbi_keys, "cache_clear"):
+            wbi._fetch_wbi_keys.cache_clear()
+        if _RATE_LIMIT_RETRY_DELAY_SECONDS > 0:
+            await asyncio.sleep(_RATE_LIMIT_RETRY_DELAY_SECONDS + random.uniform(0, 0.5))
+        if _prime_cookies is _guard.prime_cookies:
+            await _guard.prime_cookies(force_refresh_buvid=True)
+        else:
+            await _prime_cookies()
         data = await _fetch_space_search(mid, page, keyword, order, auth)
 
     vlist = ((data.get("list") or {}).get("vlist")) or []

@@ -80,27 +80,6 @@ final class CreateJobViewModel {
         destination = .job(jobID)
     }
 
-    func restoreTrashed(using service: any LibraryLifecycleServicing) async {
-        guard let trashed = resolution?.trashed, !isSubmitting else { return }
-        isSubmitting = true
-        errorMessage = nil
-        defer { isSubmitting = false }
-
-        do {
-            let restored = try await service.restoreDocument(id: trashed.documentId)
-            destination = .reader(
-                ReaderDestination(
-                    id: restored.id,
-                    title: restored.title?.isEmpty == false ? restored.title! : trashed.title,
-                    kind: .document
-                )
-            )
-        } catch {
-            guard !error.isRequestCancellation else { return }
-            errorMessage = error.localizedDescription
-        }
-    }
-
     func create(using service: any SourceServicing, dedupe: Bool = true) async {
         guard let resolution, resolvedURL == trimmedURL, resolution.activeJobId == nil, !isSubmitting else { return }
         isSubmitting = true

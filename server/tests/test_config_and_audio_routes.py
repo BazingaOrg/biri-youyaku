@@ -55,43 +55,6 @@ async def test_runtime_config_returns_only_booleans(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_download_audio_returns_conflict_when_job_has_no_audio(monkeypatch):
-    job = Job(
-        id="job-1",
-        url="https://www.bilibili.com/video/BV123",
-        status=JobStatus.COMPLETED,
-        options=JobOptions(),
-        created_at=1,
-        updated_at=1,
-    )
-    monkeypatch.setattr(jobs_route.repo, "get_job", lambda job_id: job)
-
-    with pytest.raises(HTTPException) as exc_info:
-        await jobs_route.download_audio("job-1")
-
-    assert exc_info.value.status_code == 409
-    assert exc_info.value.detail == "该任务没有可下载音频"
-
-
-@pytest.mark.asyncio
-async def test_resume_rejects_non_transcript_ready_job(monkeypatch):
-    job = Job(
-        id="job-1",
-        url="https://www.bilibili.com/video/BV123",
-        status=JobStatus.PENDING,
-        options=JobOptions(),
-        created_at=1,
-        updated_at=1,
-    )
-    monkeypatch.setattr(jobs_route.repo, "get_job", lambda job_id: job)
-
-    with pytest.raises(HTTPException) as exc_info:
-        await jobs_route.resume(None, "job-1")
-
-    assert exc_info.value.status_code == 409
-
-
-@pytest.mark.asyncio
 async def test_runtime_config_requires_email_recipient(monkeypatch):
     monkeypatch.setattr(config_route.settings, "email_enabled", True)
     monkeypatch.setattr(config_route.settings, "email_webhook_url", "https://example.test/hook")
@@ -244,32 +207,6 @@ async def test_create_job_does_not_reuse_another_bilibili_part(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_create_job_dedupe_keeps_task_types_separate(monkeypatch):
-    created = Job("job-audio", "https://www.bilibili.com/video/BV123", JobStatus.PENDING, JobOptions(), 2, 2)
-    calls = {}
-
-    async def fetch_source_meta(_url):
-        return _bili_media(cid=1)
-
-    def find_reusable_source(provider, source_id, source_part, *, task_type):
-        calls["reusable"] = (provider, source_id, source_part, task_type)
-        return None
-
-    monkeypatch.setattr(jobs_route, "fetch_source_meta", fetch_source_meta)
-    monkeypatch.setattr(jobs_route.repo, "count_jobs_excluding_status", lambda statuses: 0)
-    monkeypatch.setattr(jobs_route.repo, "find_reusable_source", find_reusable_source)
-    monkeypatch.setattr(jobs_route.repo, "create_job", lambda *args, **kwargs: created)
-    monkeypatch.setattr(jobs_route.repo, "set_source", lambda *args: None)
-    monkeypatch.setattr(jobs_route.repo, "update_meta", lambda *args, **kwargs: None)
-    monkeypatch.setattr(jobs_route, "start_job", lambda *args, **kwargs: None)
-
-    response = await jobs_route.create_job(None, jobs_route.CreateJobPayload(url="https://www.bilibili.com/video/BV123", options=jobs_route.JobOptionsPayload(task_type="audio")))
-
-    assert response == {"ok": True, "job_id": "job-audio"}
-    assert calls["reusable"] == ("bilibili", "BV123", "1", "audio")
-
-
-@pytest.mark.asyncio
 async def test_resummarize_creates_transcript_ready_job(monkeypatch):
     source = Job(
         id="job-source",
@@ -325,82 +262,6 @@ async def test_resummarize_rejects_job_without_transcript(monkeypatch):
         await jobs_route.resummarize(None, "job-source")
 
     assert exc_info.value.status_code == 409
-
-
-@pytest.mark.asyncio
-async def test_resume_updates_summary_options_before_start(monkeypatch):
-    job = Job(
-        id="job-1",
-        url="https://www.bilibili.com/video/BV123",
-        status=JobStatus.TRANSCRIPT_READY,
-        options=JobOptions(),
-        created_at=1,
-        updated_at=1,
-    )
-    calls = {}
-    monkeypatch.setattr(jobs_route.repo, "get_job", lambda job_id: job)
-    monkeypatch.setattr(
-        jobs_route.repo,
-        "update_options",
-        lambda job_id, options, option_overrides=None: calls.update(
-            job_id=job_id,
-            options=options,
-            option_overrides=option_overrides,
-        ),
-    )
-    monkeypatch.setattr(
-        jobs_route,
-        "resume_job",
-        lambda job_id, llm_api_key=None: calls.update(started=job_id, llm_api_key=llm_api_key),
-    )
-
-    response = await jobs_route.resume(
-        None,
-        "job-1",
-        jobs_route.ResumeJobPayload(
-            options=jobs_route.JobOptionsPayload(
-                llm_model="model-b",
-                email_enabled=False,
-                llm_api_key="task-key",
-            )
-        ),
-    )
-
-    assert response == {"ok": True}
-    assert calls["job_id"] == "job-1"
-    assert calls["options"].llm_model == "model-b"
-    assert calls["options"].email_enabled is False
-    assert calls["option_overrides"] == {
-        "email_enabled": False,
-        "llm_model": "model-b",
-    }
-    assert calls["started"] == "job-1"
-    assert calls["llm_api_key"] == "task-key"
-
-
-@pytest.mark.asyncio
-async def test_resume_rejects_disallowed_llm_base_url(monkeypatch):
-    job = Job(
-        id="job-1",
-        url="https://www.bilibili.com/video/BV123",
-        status=JobStatus.TRANSCRIPT_READY,
-        options=JobOptions(),
-        created_at=1,
-        updated_at=1,
-    )
-    monkeypatch.setattr(jobs_route.repo, "get_job", lambda job_id: job)
-    monkeypatch.setattr(jobs_route.settings, "llm_base_url_allowed_hosts", "api.deepseek.com")
-
-    with pytest.raises(HTTPException) as exc_info:
-        await jobs_route.resume(
-            None,
-            "job-1",
-            jobs_route.ResumeJobPayload(
-                options=jobs_route.JobOptionsPayload(llm_base_url="http://127.0.0.1:11434/v1")
-            ),
-        )
-
-    assert exc_info.value.status_code == 400
 
 
 @pytest.mark.asyncio
@@ -505,20 +366,6 @@ async def test_delete_rejects_in_flight_job(monkeypatch):
         await jobs_route.delete("job-1")
 
     assert exc_info.value.status_code == 409
-
-
-@pytest.mark.asyncio
-async def test_delete_all_is_gone_and_cannot_delete_jobs(monkeypatch):
-    monkeypatch.setattr(
-        jobs_route.repo,
-        "delete_jobs_by_status",
-        lambda _statuses: pytest.fail("legacy endpoint must not delete jobs"),
-    )
-
-    with pytest.raises(HTTPException) as exc_info:
-        await jobs_route.delete_all()
-
-    assert exc_info.value.status_code == 410
 
 
 @pytest.mark.asyncio

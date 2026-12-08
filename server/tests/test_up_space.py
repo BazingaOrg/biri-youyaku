@@ -105,12 +105,53 @@ async def test_fetch_up_videos_retries_once_on_rate_limit(monkeypatch):
 
     flaky.cache_clear = lambda: None  # 重试路径会调它
     monkeypatch.setattr(space, "_fetch_space_search", flaky)
-
+    monkeypatch.setattr(space, "_RATE_LIMIT_RETRY_DELAY_SECONDS", 0.0)
     monkeypatch.setattr(space, "_prime_cookies", _noop_prime)
 
     result = await space.fetch_up_videos(123, page=1)
     assert calls["n"] == 2  # 第一次 -352，换身份后第二次成功
     assert [v.bvid for v in result.videos] == ["BV1"]
+
+
+@pytest.mark.asyncio
+async def test_fetch_space_search_maps_http_412_and_non_json_to_rate_limit(monkeypatch):
+    import httpx
+
+    monkeypatch.setattr(space, "_SPACE_MIN_INTERVAL_SECONDS", 0.0)
+    space._fetch_space_search.cache_clear()
+
+    async def fake_webid(mid, auth):
+        return "webid"
+
+    async def fake_sign(params, *, cookie_header=""):
+        return {k: str(v) for k, v in params.items()}
+
+    monkeypatch.setattr(space, "_fetch_w_webid", fake_webid)
+    monkeypatch.setattr(space, "sign", fake_sign)
+
+    async def raise_412(client, url, **kwargs):
+        req = httpx.Request("GET", url)
+        resp = httpx.Response(412, request=req)
+        raise httpx.HTTPStatusError("412", request=req, response=resp)
+
+    monkeypatch.setattr(space, "bili_get", raise_412)
+    with pytest.raises(space.SpaceRateLimited, match="412"):
+        await space._fetch_space_search(123, 1, "", "pubdate", "auth")
+
+    async def return_html(client, url, **kwargs):
+        req = httpx.Request("GET", url)
+        return httpx.Response(200, text="<html>blocked</html>", request=req)
+
+    monkeypatch.setattr(space, "bili_get", return_html)
+    with pytest.raises(space.SpaceRateLimited, match="非 JSON"):
+        await space._fetch_space_search(123, 2, "", "pubdate", "auth")
+
+    async def raise_timeout(client, url, **kwargs):
+        raise httpx.ReadTimeout("timed out")
+
+    monkeypatch.setattr(space, "bili_get", raise_timeout)
+    with pytest.raises(space.SpaceUpstreamError, match="超时"):
+        await space._fetch_space_search(123, 3, "", "pubdate", "auth")
 
 
 @pytest.mark.asyncio

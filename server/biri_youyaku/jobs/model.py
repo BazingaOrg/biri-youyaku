@@ -42,10 +42,6 @@ RETENTION_DELETE_JOB_STATUSES = PAUSED_OR_TERMINAL_JOB_STATUSES
 # are also kept (defensive check in cleanup.is_auto_job_purge_eligible).
 AUTO_JOB_DELETE_STATUSES = frozenset({JobStatus.FAILED, JobStatus.CANCELED})
 
-# 用户从历史页发起的批量删除只覆盖已经结束的主任务。它刻意不复用
-# RETENTION_DELETE_JOB_STATUSES：TRANSCRIPT_READY 仍可继续总结，不应被当作历史清理掉。
-BULK_DELETE_JOB_STATUSES = TERMINAL_JOB_STATUSES
-
 
 @dataclass(frozen=True)
 class JobOptions:

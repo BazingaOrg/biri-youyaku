@@ -1,12 +1,7 @@
 import asyncio
-import base64
-from functools import lru_cache
-import hashlib
-import hmac
 import json
 import logging
 import re
-import secrets
 from pathlib import Path
 from typing import Literal
 from urllib.parse import urlparse
@@ -14,23 +9,16 @@ from urllib.parse import urlparse
 import httpx
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
-from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field, field_validator
 from sse_starlette.sse import EventSourceResponse
 
 from biri_youyaku.auth import require_token
 from biri_youyaku.config import settings
-from biri_youyaku.db import connect
 from biri_youyaku.events import SubscriberClosed, event_bus
 from biri_youyaku.jobs import repo
-from biri_youyaku.jobs.cleanup import (
-    collect_job_file_cleanup_targets,
-    delete_job_files,
-    delete_job_file_targets_with_result,
-    enqueue_pending_file_cleanup,
-)
+from biri_youyaku.jobs.batch import BatchItem, batch_manager
+from biri_youyaku.jobs.cleanup import delete_job_files
 from biri_youyaku.jobs.model import (
-    BULK_DELETE_JOB_STATUSES,
     Job,
     JobOptions,
     JobStatus,
@@ -46,9 +34,8 @@ from biri_youyaku.jobs.runner import (
     retry_job,
     start_job,
 )
-from biri_youyaku.library.index import delete_job_index, delete_job_indexes
+from biri_youyaku.library.index import delete_job_index
 from biri_youyaku.sources.service import fetch_meta as fetch_source_meta
-from biri_youyaku.sources.uploads import SUBTITLE_SUFFIXES
 from biri_youyaku.modules.email.webhook import send as send_email
 from biri_youyaku.llm_url import validate_llm_base_url
 from biri_youyaku.rate_limit import limiter
@@ -63,7 +50,7 @@ _URL_TRAILING_PUNCTUATION = ".,;:!?，。；：！？、）】》」』"
 
 
 class JobOptionsPayload(BaseModel):
-    task_type: Literal["summary", "audio"] | None = None
+    task_type: Literal["summary"] | None = None
     language: str | None = None
     force_asr: bool | None = None
     summary_language: str | None = None
@@ -100,10 +87,6 @@ class CreateJobPayload(BaseModel):
         return value
 
 
-class ResumeJobPayload(BaseModel):
-    options: JobOptionsPayload = Field(default_factory=JobOptionsPayload)
-
-
 class RetryJobPayload(BaseModel):
     options: JobOptionsPayload = Field(default_factory=JobOptionsPayload)
 
@@ -112,122 +95,24 @@ class ResummarizeJobPayload(BaseModel):
     options: JobOptionsPayload = Field(default_factory=JobOptionsPayload)
 
 
-class BulkDeleteFilterPayload(BaseModel):
-    query: str | None = Field(default=None, max_length=200)
-    author: str | None = Field(default=None, max_length=200)
-    tag: str | None = Field(default=None, max_length=100)
+class BatchVideoItemPayload(BaseModel):
+    url: str
+    bvid: str | None = Field(default=None, max_length=32)
+    title: str | None = Field(default=None, max_length=300)
+    duration: float | None = Field(default=None, ge=0)
+
+    @field_validator("url")
+    @classmethod
+    def validate_url(cls, value: str) -> str:
+        return CreateJobPayload.validate_url(value)
 
 
-class BulkDeleteExecutePayload(BaseModel):
-    preview_token: str = Field(min_length=1, max_length=4096)
-
-
-_BULK_DELETE_PREVIEW_TTL_MS = 5 * 60 * 1000
-
-
-@lru_cache(maxsize=4)
-def _derive_bulk_delete_secret(seed: str) -> bytes:
-    if seed:
-        return hashlib.pbkdf2_hmac("sha256", seed.encode(), b"bulk-delete", 100_000, dklen=32)
-    return secrets.token_bytes(32)
-
-
-def _get_bulk_delete_signing_secret() -> bytes:
-    """Derive a stable signing secret from config so preview tokens survive restarts
-    and work across multiple uvicorn workers.  Falls back to a per-process random
-    secret when no fingerprint secret is configured (single-worker dev)."""
-    return _derive_bulk_delete_secret(settings.usage_fingerprint_secret or "")
-
-
-def _normalize_bulk_delete_filters(payload: BulkDeleteFilterPayload) -> dict[str, str | None]:
-    raw = {"query": payload.query, "author": payload.author, "tag": payload.tag}
-    return {
-        key: (value.strip() or None) if value is not None else None for key, value in raw.items()
-    }
-
-
-def _bulk_delete_candidate_hash(jobs: list[Job]) -> str:
-    # The preview displays status counts.  Hash the status with each id so a
-    # COMPLETED -> FAILED transition cannot execute against stale preview text.
-    candidates = [f"{job.id}\x1f{job.status.value}" for job in jobs]
-    return hashlib.sha256("\n".join(candidates).encode("utf-8")).hexdigest()
-
-
-def _encode_bulk_delete_preview(
-    filters: dict[str, str | None],
-    jobs: list[Job],
-    *,
-    expires_at: int,
-) -> str:
-    payload = {
-        "expires_at": expires_at,
-        "filters": filters,
-        "candidate_hash": _bulk_delete_candidate_hash(jobs),
-    }
-    raw = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode(
-        "utf-8"
-    )
-    signature = hmac.new(_get_bulk_delete_signing_secret(), raw, hashlib.sha256).digest()
-    return f"{base64.urlsafe_b64encode(raw).decode().rstrip('=')}.{base64.urlsafe_b64encode(signature).decode().rstrip('=')}"
-
-
-def _decode_bulk_delete_preview(token: str) -> dict:
-    try:
-        encoded_payload, encoded_signature = token.split(".", maxsplit=1)
-        raw = base64.urlsafe_b64decode(encoded_payload + "=" * (-len(encoded_payload) % 4))
-        signature = base64.urlsafe_b64decode(
-            encoded_signature + "=" * (-len(encoded_signature) % 4)
-        )
-    except (ValueError, UnicodeEncodeError):
-        raise HTTPException(status_code=400, detail="删除预览无效，请重新预览") from None
-    expected = hmac.new(_get_bulk_delete_signing_secret(), raw, hashlib.sha256).digest()
-    if not hmac.compare_digest(signature, expected):
-        raise HTTPException(status_code=400, detail="删除预览无效，请重新预览")
-    try:
-        payload = json.loads(raw)
-        filters = payload["filters"]
-        if not isinstance(filters, dict) or set(filters) != {"query", "author", "tag"}:
-            raise ValueError
-        if any(value is not None and not isinstance(value, str) for value in filters.values()):
-            raise ValueError
-        if not isinstance(payload["candidate_hash"], str) or not isinstance(
-            payload["expires_at"], int
-        ):
-            raise ValueError
-    except (KeyError, TypeError, ValueError, json.JSONDecodeError):
-        raise HTTPException(status_code=400, detail="删除预览无效，请重新预览") from None
-    if payload["expires_at"] < repo.now_ms():
-        raise HTTPException(status_code=409, detail="删除预览已过期，请重新预览")
-    return payload
-
-
-def _bulk_delete_preview_response(filters: dict[str, str | None], jobs: list[Job]) -> dict:
-    expires_at = repo.now_ms() + _BULK_DELETE_PREVIEW_TTL_MS
-    by_status = {
-        status.value: 0
-        for status in sorted(BULK_DELETE_JOB_STATUSES, key=lambda status: status.value)
-    }
-    for job in jobs:
-        by_status[job.status.value] += 1
-    sample = [
-        {
-            "id": job.id,
-            "title": job.title or job.bvid or job.id,
-            "author": job.author,
-            "created_at": job.created_at,
-            "status": job.status.value,
-        }
-        for job in jobs[:5]
-    ]
-    return {
-        "ok": True,
-        "matched_count": len(jobs),
-        "by_status": by_status,
-        "sample": sample,
-        "sample_truncated_count": max(0, len(jobs) - len(sample)),
-        "expires_at": expires_at,
-        "preview_token": _encode_bulk_delete_preview(filters, jobs, expires_at=expires_at),
-    }
+class CreateBatchPayload(BaseModel):
+    items: list[BatchVideoItemPayload] = Field(..., min_length=1, max_length=100)
+    label: str = Field(default="", max_length=120)
+    mid: int | None = None
+    email_enabled: bool = False
+    pause_on_rate_limit: bool = True
 
 
 def _has_audio(job: Job) -> bool:
@@ -445,58 +330,60 @@ async def list_jobs(
     }
 
 
-@router.post("/jobs/bulk-delete/preview")
-async def preview_bulk_delete(payload: BulkDeleteFilterPayload) -> dict:
-    filters = _normalize_bulk_delete_filters(payload)
-    jobs = repo.list_bulk_delete_candidates(**filters)
-    return _bulk_delete_preview_response(filters, jobs)
+@router.post("/jobs/batches")
+@limiter.limit("6/minute")
+async def create_batch(request: Request, payload: CreateBatchPayload) -> dict:
+    option_overrides = {"task_type": "summary", "email_enabled": payload.email_enabled}
+    options = _job_options_from_overrides(option_overrides)
+    if options.email_enabled:
+        _ensure_email_ready()
+    batch_items = [
+        BatchItem(
+            url=item.url,
+            bvid=(item.bvid or "").strip() or None,
+            title=(item.title or "").strip() or None,
+            duration=item.duration,
+        )
+        for item in payload.items
+    ]
+    run = batch_manager.create_batch(
+        batch_items,
+        label=payload.label,
+        mid=payload.mid,
+        options=options,
+        option_overrides=option_overrides,
+        pause_on_rate_limit=payload.pause_on_rate_limit,
+    )
+    return {"ok": True, "batch": run.to_dict()}
 
 
-@router.post("/jobs/bulk-delete/execute")
-async def execute_bulk_delete(payload: BulkDeleteExecutePayload) -> dict:
-    preview = _decode_bulk_delete_preview(payload.preview_token)
-    filters = preview["filters"]
-    connection = connect()
-    try:
-        connection.execute("BEGIN IMMEDIATE")
-        jobs = repo.list_bulk_delete_candidates(**filters, connection=connection)
-        if _bulk_delete_candidate_hash(jobs) != preview["candidate_hash"]:
-            connection.rollback()
-            raise HTTPException(status_code=409, detail="删除范围已变化，请重新预览")
-        job_ids = [job.id for job in jobs]
-        cleanup_targets = [
-            target for job in jobs for target in collect_job_file_cleanup_targets(job)
-        ]
-        delete_job_indexes(job_ids, connection=connection)
-        deleted_count = repo.delete_jobs_by_ids(job_ids, connection=connection)
-        if deleted_count != len(jobs):
-            connection.rollback()
-            raise HTTPException(status_code=409, detail="删除范围已变化，请重新预览")
-        connection.commit()
-    except HTTPException:
-        raise
-    except Exception:
-        connection.rollback()
-        raise
+@router.get("/jobs/batches")
+async def list_batches(mid: int | None = Query(default=None)) -> dict:
+    return {"ok": True, "batches": batch_manager.list_batches(mid=mid)}
 
-    cleanup_failures = await asyncio.to_thread(delete_job_file_targets_with_result, cleanup_targets)
-    if cleanup_failures:
-        enqueue_pending_file_cleanup(cleanup_failures)
-    for job in jobs:
-        clear_job_state(job.id)
-    return {
-        "ok": True,
-        "deleted_count": deleted_count,
-        "cleanup_pending_count": len(cleanup_failures),
-        "cleanup_failures": [
-            {
-                "job_id": failure["job_id"],
-                "file_type": "audio" if failure["file_type"] == "audio_siblings" else failure["file_type"],
-            }
-            for failure in cleanup_failures
-        ],
-        "cleanup_retry": "pending_file_cleanup" if cleanup_failures else None,
-    }
+
+@router.post("/jobs/batches/{batch_id}/pause")
+async def pause_batch(batch_id: str) -> dict:
+    run = batch_manager.pause_batch(batch_id)
+    if run is None:
+        raise HTTPException(status_code=404, detail="批量任务不存在")
+    return {"ok": True, "batch": run.to_dict()}
+
+
+@router.post("/jobs/batches/{batch_id}/resume")
+async def resume_batch(batch_id: str) -> dict:
+    run = batch_manager.resume_batch(batch_id)
+    if run is None:
+        raise HTTPException(status_code=404, detail="批量任务不存在")
+    return {"ok": True, "batch": run.to_dict()}
+
+
+@router.post("/jobs/batches/{batch_id}/cancel")
+async def cancel_batch(batch_id: str) -> dict:
+    run = batch_manager.cancel_batch(batch_id)
+    if run is None:
+        raise HTTPException(status_code=404, detail="批量任务不存在")
+    return {"ok": True, "batch": run.to_dict()}
 
 
 @router.get("/jobs/{job_id}")
@@ -578,49 +465,6 @@ async def cancel(job_id: str) -> dict:
     return {"ok": True}
 
 
-def _validate_force_asr(job: Job) -> None:
-    if job.source_provider != "upload":
-        return
-    if not job.input_path or not Path(job.input_path).is_file():
-        raise HTTPException(409, "原始文件已清理，请重新导入；已有字幕仍可重新总结")
-    if Path(job.input_path).suffix.lower() in SUBTITLE_SUFFIXES:
-        raise HTTPException(409, "字幕文件不能重新转写，请导入音视频文件")
-
-
-@router.post("/jobs/{job_id}/resume")
-@limiter.limit("30/minute")
-async def resume(request: Request, job_id: str, payload: ResumeJobPayload | None = None) -> dict:
-    job = repo.get_job(job_id)
-    if job is None:
-        raise HTTPException(status_code=404, detail="Job not found")
-    if job.status != JobStatus.TRANSCRIPT_READY:
-        raise HTTPException(
-            status_code=409,
-            detail=f"任务当前状态 {job.status.value}，无法 resume",
-        )
-    option_overrides, llm_api_key = _extract_option_overrides(payload.options if payload else None)
-
-    # When force_asr is requested, restart the pipeline from scratch instead of
-    # jumping straight to summarize.  We clear the existing transcript/subtitle so
-    # run_until_transcript will re-download audio and re-transcribe.
-    if option_overrides.get("force_asr"):
-        _validate_force_asr(job)
-        options = _job_options_from_overrides(option_overrides)
-        repo.update_options(job_id, options, option_overrides=option_overrides)
-        repo.clear_transcript(job_id)
-        repo.clear_error(job_id)
-        repo.update_status(job_id, JobStatus.PENDING)
-        await event_bus.publish(job_id, "status", {"status": JobStatus.PENDING.value})
-        start_job(job_id, llm_api_key=llm_api_key)
-        return {"ok": True}
-
-    if option_overrides:
-        options = _job_options_from_overrides(option_overrides)
-        repo.update_options(job_id, options, option_overrides=option_overrides)
-    resume_job(job_id, llm_api_key=llm_api_key)
-    return {"ok": True}
-
-
 @router.post("/jobs/{job_id}/retry")
 @limiter.limit("30/minute")
 async def retry(request: Request, job_id: str, payload: RetryJobPayload | None = None) -> dict:
@@ -638,33 +482,6 @@ async def retry(request: Request, job_id: str, payload: RetryJobPayload | None =
     except RuntimeError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     return {"ok": True}
-
-
-@router.get("/jobs/{job_id}/audio")
-async def download_audio(job_id: str):
-    job = repo.get_job(job_id)
-    if job is None:
-        raise HTTPException(status_code=404, detail="Job not found")
-    if job.audio_path is None:
-        raise HTTPException(status_code=409, detail="该任务没有可下载音频")
-
-    audio_path = Path(job.audio_path)
-    if not audio_path.exists():
-        raise HTTPException(status_code=410, detail="音频文件已被清理")
-    if not audio_path.is_file():
-        raise HTTPException(status_code=409, detail="音频路径不可下载")
-
-    stem = re.sub(r'[\\/:*?"<>|]+', "_", (job.title or job.bvid or job.id)).strip()
-    filename = f"{stem or job.id}{audio_path.suffix or '.wav'}"
-    return FileResponse(audio_path, filename=filename, media_type="audio/wav")
-
-
-@router.delete("/jobs")
-async def delete_all() -> dict:
-    raise HTTPException(
-        status_code=410,
-        detail="批量删除已迁移到删除预览接口，请先调用 /v1/jobs/bulk-delete/preview",
-    )
 
 
 @router.delete("/jobs/{job_id}")

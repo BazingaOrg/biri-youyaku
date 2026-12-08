@@ -441,27 +441,6 @@ async def run_until_transcript(job_id: str) -> None:
         if fresh_job is None:
             raise RuntimeError("Job not found")
 
-        if fresh_job.options.task_type == "audio":
-            stage.value = JobStatus.DOWNLOADING_AUDIO.value
-            await transition(job_id, JobStatus.DOWNLOADING_AUDIO)
-            async with _semaphore_with_queue_notice(
-                job_id, JobStatus.DOWNLOADING_AUDIO, _io_semaphore
-            ):
-                await _with_timeout(
-                    JobStatus.DOWNLOADING_AUDIO,
-                    1800,
-                    download_audio(
-                        fresh_job,
-                        video_meta,
-                        on_progress=lambda payload: event_bus.publish(
-                            job_id, "download_progress", payload
-                        ),
-                    ),
-                )
-            await transition(job_id, JobStatus.COMPLETED)
-            clear_job_state(job_id)
-            return
-
         if video_meta.has_subtitle and not fresh_job.options.force_asr:
             items = await _with_timeout(
                 JobStatus.DOWNLOADING_AUDIO, 120, fetch_platform_transcript(fresh_job, video_meta)

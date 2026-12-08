@@ -405,18 +405,11 @@ struct SourceResolution: Decodable {
         let savedAt: Int?
     }
 
-    struct TrashedDocument: Decodable, Hashable {
-        let documentId: String
-        let title: String
-        let daysLeft: Int?
-    }
-
     let provider: String
     let sourceId: String
     let sourcePart: String
     let canonicalUrl: String
     let existing: ExistingDocument?
-    let trashed: TrashedDocument?
     let activeJobId: String?
 }
 
@@ -441,88 +434,6 @@ struct JobCreation: Decodable {
 
 struct OperationResponse: Decodable {
     let ok: Bool
-}
-
-struct BulkDeleteFilter: Encodable, Hashable {
-    var query: String?
-    var author: String?
-    var tag: String?
-
-    init(query: String? = nil, author: String? = nil, tag: String? = nil) {
-        self.query = query
-        self.author = author
-        self.tag = tag
-    }
-}
-
-struct BulkDeletePreview: Decodable {
-    struct Sample: Decodable, Identifiable, Hashable {
-        let id: String
-        let title: String
-        let author: String?
-        let createdAt: Int
-        let status: JobStatus
-    }
-
-    let ok: Bool
-    let matchedCount: Int
-    let byStatus: [String: Int]
-    let sample: [Sample]
-    let sampleTruncatedCount: Int
-    let expiresAt: Int
-    let previewToken: String
-}
-
-struct BulkDeleteResult: Decodable {
-    struct CleanupFailure: Decodable, Hashable {
-        let jobId: String
-        let fileType: String
-    }
-
-    let ok: Bool
-    let deletedCount: Int
-    let cleanupPendingCount: Int
-    let cleanupFailures: [CleanupFailure]
-    let cleanupRetry: String?
-}
-
-struct TrashItem: Decodable, Identifiable, Hashable {
-    let documentId: String
-    let title: String
-    let author: String?
-    let provider: String
-    let sourceId: String?
-    let sourcePart: String?
-    let bvid: String?
-    let deletedAt: Int
-    let expiresAt: Int
-    let daysLeft: Int
-
-    var id: String { documentId }
-    var displayTitle: String { title.isEmpty ? "未命名笔记" : title }
-}
-
-struct TrashPage: Decodable {
-    let ok: Bool
-    let items: [TrashItem]
-}
-
-struct LifecycleDocument: Decodable, Hashable {
-    let id: String
-    let title: String?
-    let author: String?
-    let bvid: String?
-    let cid: Int?
-    let deletedAt: Int?
-    let deleteReason: String?
-}
-
-struct DocumentPurgeResult: Decodable {
-    let ok: Bool
-    let id: String
-    let purged: Bool
-    let title: String?
-    let bvid: String?
 }
 
 struct UPResolution: Decodable {
@@ -558,64 +469,6 @@ struct UPCatalogPage: Decodable {
     let pageSize: Int
     let hasMore: Bool
     let videos: [UPVideo]
-}
-
-enum DistillRunStatus: String, Decodable, Hashable {
-    case pending = "PENDING"
-    case fetchingDynamics = "FETCHING_DYNAMICS"
-    case preparingTranscripts = "PREPARING_TRANSCRIPTS"
-    case extracting = "EXTRACTING"
-    case assembling = "ASSEMBLING"
-    case completed = "COMPLETED"
-    case failed = "FAILED"
-    case cancelled = "CANCELLED"
-
-    var isActive: Bool {
-        switch self {
-        case .completed, .failed, .cancelled: false
-        default: true
-        }
-    }
-}
-
-struct DistillCounters: Decodable, Hashable {
-    let videosTotal: Int
-    let videosTranscribed: Int
-    let videosExtracted: Int
-    let videosFailed: Int
-    let failedBvids: [String]
-}
-
-struct DistillRun: Decodable, Identifiable, Hashable {
-    let id: String
-    let mid: Int
-    let upName: String?
-    let status: DistillRunStatus
-    let videoLimit: Int
-    let counters: DistillCounters
-    let error: String?
-    let dirPath: String
-    let createdAt: Int
-    let updatedAt: Int
-}
-
-struct DistillCorpus: Decodable {
-    let ok: Bool
-    let runId: String
-    let corpus: String
-}
-
-struct DistillStatusUpdate: Decodable, Hashable {
-    let status: DistillRunStatus
-    let videosTotal: Int?
-    let videosTranscribed: Int?
-    let videosExtracted: Int?
-    let error: String?
-}
-
-enum DistillEvent: Hashable {
-    case snapshot(DistillRun)
-    case status(DistillStatusUpdate)
 }
 
 struct JobChapter: Decodable, Hashable {

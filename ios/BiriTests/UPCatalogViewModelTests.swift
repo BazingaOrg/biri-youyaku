@@ -224,24 +224,12 @@ private final class ControlledUPService: UPServicing, SourceServicing, JobMutati
         return OperationResponse(ok: true)
     }
 
-    func resumeJob(id: String, emailEnabled: Bool?) async throws -> OperationResponse {
-        OperationResponse(ok: true)
-    }
-
     func resummarizeJob(id: String, emailEnabled: Bool?) async throws -> JobCreation {
         throw APIError.http(status: 404, message: nil)
     }
 
     func deleteJob(id: String) async throws -> OperationResponse { OperationResponse(ok: true) }
     func deleteJobs(ids: [String]) async throws {}
-
-    func previewBulkDelete(filter: BulkDeleteFilter) async throws -> BulkDeletePreview {
-        throw APIError.http(status: 404, message: nil)
-    }
-
-    func executeBulkDelete(previewToken: String) async throws -> BulkDeleteResult {
-        throw APIError.http(status: 404, message: nil)
-    }
 
     func resendEmail(jobID: String) async throws -> OperationResponse { OperationResponse(ok: true) }
 }

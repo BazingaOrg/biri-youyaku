@@ -424,15 +424,6 @@ private final class TaskWorkflowMockService: JobDetailServicing {
     }
 
     func cancelJob(id: String) async throws -> OperationResponse { OperationResponse(ok: true) }
-    func resumeJob(id: String, emailEnabled: Bool?) async throws -> OperationResponse { OperationResponse(ok: true) }
-
-    func previewBulkDelete(filter: BulkDeleteFilter) async throws -> BulkDeletePreview {
-        throw APIError.invalidResponse
-    }
-
-    func executeBulkDelete(previewToken: String) async throws -> BulkDeleteResult {
-        throw APIError.invalidResponse
-    }
 
     func library(cursor: CursorValue?, limit: Int) async throws -> LibraryPage {
         LibraryPage(items: [], nextCursor: nil, total: 0)

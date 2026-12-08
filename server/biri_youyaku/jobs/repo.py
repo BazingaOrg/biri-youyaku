@@ -7,7 +7,6 @@ from typing import Any, Collection, Iterable
 
 from biri_youyaku.db import connect
 from biri_youyaku.jobs.model import (
-    BULK_DELETE_JOB_STATUSES,
     Job,
     JobOptions,
     JobStatus,
@@ -881,13 +880,11 @@ def find_reusable_source(
             ),
         ).fetchall()
     candidates = [_row_to_job(row) for row in rows]
-    readable = readable_job_ids(candidates) if task_type == "summary" else {}
+    readable = readable_job_ids(candidates)
     for job in candidates:
         if job.status != JobStatus.COMPLETED:
             return job
         if job.id in readable:
-            return job
-        if task_type == "audio" and job.audio_path and Path(job.audio_path).is_file():
             return job
     return None
 
@@ -940,49 +937,6 @@ def delete_jobs_by_status(statuses: Collection[JobStatus]) -> int:
             values,
         )
         return cursor.rowcount
-
-
-def list_bulk_delete_candidates(
-    *,
-    query: str | None = None,
-    author: str | None = None,
-    tag: str | None = None,
-    connection: Any | None = None,
-) -> list[Job]:
-    """Return every history-page bulk-delete candidate, independent of pagination.
-
-    This is intentionally a database query rather than a filter over the list API:
-    the browser may only have rendered a small, scroll-loaded subset of history.
-    """
-    placeholders, values = _status_filter(BULK_DELETE_JOB_STATUSES)
-    filter_clauses, filter_params = _history_filter_clauses(query=query, author=author, tag=tag)
-    clauses = [f"status IN ({placeholders})", *filter_clauses]
-    parameters: list[Any] = [*values, *filter_params]
-
-    statement = f"""
-        SELECT {_LITE_COLUMNS} FROM jobs
-        WHERE {' AND '.join(clauses)}
-        ORDER BY created_at DESC, id DESC
-        """
-    if connection is None:
-        with connect() as read_connection:
-            rows = read_connection.execute(statement, parameters).fetchall()
-    else:
-        rows = connection.execute(statement, parameters).fetchall()
-    return [_row_to_job_lite(row) for row in rows]
-
-
-def delete_jobs_by_ids(job_ids: Collection[str], *, connection: Any | None = None) -> int:
-    if not job_ids:
-        return 0
-    placeholders = ",".join("?" for _ in job_ids)
-    statement = f"DELETE FROM jobs WHERE id IN ({placeholders})"
-    if connection is None:
-        with connect() as write_connection:
-            cursor = write_connection.execute(statement, list(job_ids))
-            return cursor.rowcount
-    cursor = connection.execute(statement, list(job_ids))
-    return cursor.rowcount
 
 
 def count_jobs_excluding_status(statuses: Collection[JobStatus]) -> int:

@@ -67,3 +67,34 @@ async def test_resolve_up_maps_error_to_400(monkeypatch):
     with pytest.raises(HTTPException) as exc:
         await up_route.resolve_up(None, "garbage")
     assert exc.value.status_code == 400
+
+
+@pytest.mark.asyncio
+async def test_up_videos_maps_upstream_error_to_502(monkeypatch):
+    async def fetch(mid, *, page=1, keyword="", order="pubdate"):
+        raise space.SpaceUpstreamError("连接 B 站超时或网络异常")
+
+    monkeypatch.setattr(up_route.space, "fetch_up_videos", fetch)
+
+    with pytest.raises(HTTPException) as exc:
+        await up_route.up_videos(None, 123)
+    assert exc.value.status_code == 502
+    assert "超时" in exc.value.detail
+
+
+def test_unhandled_500_response_still_includes_cors_header():
+    from fastapi.testclient import TestClient
+
+    from biri_youyaku.app import create_app
+
+    app = create_app()
+
+    @app.get("/_test_boom_cors")
+    async def _boom():
+        raise RuntimeError("boom")
+
+    client = TestClient(app, raise_server_exceptions=False)
+    response = client.get("/_test_boom_cors", headers={"Origin": "http://localhost:5173"})
+    assert response.status_code == 500
+    assert response.headers.get("access-control-allow-origin") == "http://localhost:5173"
+    assert response.json() == {"detail": "服务器内部错误，请稍后重试"}

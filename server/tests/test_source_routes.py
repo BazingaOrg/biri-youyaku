@@ -232,19 +232,18 @@ async def test_source_jobs_dedupe_by_part_and_task_type(source_app, monkeypatch)
         second = (
             await client.post("/v1/jobs", json={"url": "https://www.bilibili.com/video/BV123?p=2"})
         ).json()
-        audio = (
-            await client.post(
-                "/v1/jobs",
-                json={
-                    "url": "https://www.bilibili.com/video/BV123?p=1",
-                    "options": {"task_type": "audio"},
-                },
-            )
-        ).json()
+        audio_response = await client.post(
+            "/v1/jobs",
+            json={
+                "url": "https://www.bilibili.com/video/BV123?p=1",
+                "options": {"task_type": "audio"},
+            },
+        )
+        assert audio_response.status_code == 422
         assert first["job_id"] == repeat["job_id"]
         assert repeat["status"] == "PENDING"
         assert repeat["read_id"] is None
-        assert len({first["job_id"], second["job_id"], audio["job_id"]}) == 3
+        assert first["job_id"] != second["job_id"]
         resolved = (
             await client.get(
                 "/v1/sources/resolve", params={"url": "https://www.bilibili.com/video/BV123?p=2"}

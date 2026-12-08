@@ -6,6 +6,12 @@ import pytest
 from biri_youyaku.modules import _http
 
 
+def test_bili_headers_use_browser_user_agent():
+    headers = _http._bili_headers()
+    assert "Chrome/" in headers["User-Agent"]
+    assert "Biri-Youyaku" not in headers["User-Agent"]
+
+
 def test_bili_client_ignores_proxy_environment_without_socksio(monkeypatch):
     """B 站 client 不应因宿主 SOCKS 代理环境而无法初始化。"""
     for name in ("ALL_PROXY", "HTTP_PROXY", "HTTPS_PROXY"):

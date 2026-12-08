@@ -171,14 +171,7 @@ private final class LibraryControlledService: BiriServicing, LibraryLifecycleSer
         RuntimeConfiguration(authMode: "none", knowledgeSearchEnabled: true)
     }
 
-    func trash() async throws -> TrashPage { TrashPage(ok: true, items: []) }
-    func softDeleteDocument(id: String, reason: String?) async throws -> LifecycleDocument {
-        throw APIError.http(status: 404, message: nil)
-    }
-    func restoreDocument(id: String) async throws -> LifecycleDocument {
-        throw APIError.http(status: 404, message: nil)
-    }
-    func purgeDocument(id: String, confirmedTitle: String) async throws -> DocumentPurgeResult {
-        throw APIError.http(status: 404, message: nil)
+    func deleteDocument(id: String) async throws -> OperationResponse {
+        OperationResponse(ok: true)
     }
 }

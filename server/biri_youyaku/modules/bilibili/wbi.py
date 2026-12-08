@@ -13,7 +13,7 @@ from functools import reduce
 from hashlib import md5
 
 from biri_youyaku.modules._cache import ttl_lru
-from biri_youyaku.modules._http import bili_client, bili_get
+from biri_youyaku.modules._http import BILI_BROWSER_UA, bili_client, bili_get
 
 # B 站固定的混淆置换表（公开常量，各开源实现一致）。
 _MIXIN_KEY_ENC_TAB = [
@@ -41,9 +41,17 @@ async def _fetch_wbi_keys(cookie_header: str) -> tuple[str, str]:
     nav 未登录也会返回 wbi_img（外层 code 可能是 -101），所以只读 data.wbi_img，不校验 code。
     cookie 进缓存 key：配上 SESSDATA 后能立刻拿到登录态的 key。
     """
-    headers = {"Cookie": cookie_header} if cookie_header else None
+    headers: dict[str, str] = {
+        "User-Agent": BILI_BROWSER_UA,
+        "Referer": "https://www.bilibili.com/",
+    }
+    client = bili_client()
+    # 若 cookie jar 尚未注入 SESSDATA（例如直接调用 sign 未经 prime_cookies），再用显式 Cookie 兜底；
+    # 否则走 jar，避免显式 Cookie header 覆盖热身拿到的 b_nut / buvid4 等风控 cookie。
+    if cookie_header and client.cookies.get("SESSDATA") is None:
+        headers["Cookie"] = cookie_header
     response = await bili_get(
-        bili_client(), "https://api.bilibili.com/x/web-interface/nav", headers=headers
+        client, "https://api.bilibili.com/x/web-interface/nav", headers=headers
     )
     wbi_img = ((response.json() or {}).get("data") or {}).get("wbi_img") or {}
     img_key = _key_from_url(str(wbi_img.get("img_url") or ""))

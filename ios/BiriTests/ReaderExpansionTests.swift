@@ -112,59 +112,44 @@ final class ReaderExpansionTests: XCTestCase {
         XCTAssertEqual(service.resummarizedIDs, ["job-old"])
         XCTAssertEqual(viewModel.regeneratedJobID, "job-new")
         XCTAssertEqual(viewModel.content?.markdown, "# 当前笔记")
-        XCTAssertFalse(viewModel.didMoveToTrash)
+        XCTAssertFalse(viewModel.didDelete)
         XCTAssertNotNil(viewModel.feedbackMessage)
     }
 
-    func testSoftDeleteProvidesRecoverableState() async {
+    func testDeleteDocumentCallsLibraryDeleteAndDisablesFurtherActions() async {
         let service = ReaderMutationService()
         service.documentResult = makeContent(markdown: "正文")
         let viewModel = ReaderViewModel(destination: ReaderDestination(id: "doc-1", title: "标题", kind: .document))
         await viewModel.load(using: service)
 
-        await viewModel.setTrashed(true, using: service)
+        await viewModel.deleteDocument(using: service)
 
-        XCTAssertEqual(service.softDeletedIDs, ["doc-1"])
-        XCTAssertTrue(viewModel.didMoveToTrash)
-        XCTAssertEqual(viewModel.content?.markdown, "正文")
+        XCTAssertEqual(service.deletedIDs, ["doc-1"])
+        XCTAssertTrue(viewModel.didDelete)
         XCTAssertFalse(viewModel.canRegenerate)
-
-        service.failRestore = true
-        await viewModel.setTrashed(false, using: service)
-        XCTAssertTrue(viewModel.didMoveToTrash)
-        XCTAssertNotNil(viewModel.actionErrorMessage)
-
-        service.failRestore = false
-        await viewModel.setTrashed(false, using: service)
-        XCTAssertEqual(service.restoredIDs, ["doc-1", "doc-1"])
-        XCTAssertFalse(viewModel.didMoveToTrash)
-        XCTAssertNil(viewModel.actionErrorMessage)
-        XCTAssertEqual(viewModel.content?.markdown, "正文")
-        XCTAssertTrue(viewModel.canSoftDelete)
+        XCTAssertFalse(viewModel.canDelete)
     }
 
-    func testLateSoftDeleteCannotMarkNewlyLoadedContentAsTrashed() async {
+    func testLateDeleteCannotMarkNewlyLoadedContentAsDeleted() async {
         let service = ReaderMutationService()
         service.documentResult = makeContent(markdown: "旧正文")
         let viewModel = ReaderViewModel(destination: ReaderDestination(id: "doc-1", title: "标题", kind: .document))
         await viewModel.load(using: service)
         service.documentResult = makeContent(markdown: "新正文")
-        service.suspendSoftDelete = true
+        service.suspendDelete = true
 
-        let deletion = Task { await viewModel.setTrashed(true, using: service) }
-        guard await waitUntil({ service.softDeleteContinuation != nil }) else {
+        let deletion = Task { await viewModel.deleteDocument(using: service) }
+        guard await waitUntil({ service.deleteContinuation != nil }) else {
             await deletion.value
             return XCTFail("The deletion did not suspend")
         }
         await viewModel.load(using: service)
-        service.softDeleteContinuation?.resume(returning: LifecycleDocument(
-            id: "doc-1", title: "标题", author: nil, bvid: nil, cid: nil, deletedAt: 1000, deleteReason: nil
-        ))
+        service.deleteContinuation?.resume(returning: OperationResponse(ok: true))
         await deletion.value
 
         XCTAssertEqual(viewModel.content?.markdown, "新正文")
-        XCTAssertFalse(viewModel.didMoveToTrash)
-        XCTAssertFalse(viewModel.isUpdatingTrash)
+        XCTAssertFalse(viewModel.didDelete)
+        XCTAssertFalse(viewModel.isDeleting)
     }
 
     func testHighlightCountIsCaseInsensitiveAndIncludesRepeatedMatches() {
@@ -199,12 +184,10 @@ final class ReaderExpansionTests: XCTestCase {
 @MainActor
 private final class ReaderMutationService: BiriServicing, JobMutationServicing, LibraryLifecycleServicing {
     var documentResult: DocumentContent!
-    var failRestore = false
-    var restoredIDs: [String] = []
-    var suspendSoftDelete = false
-    var softDeleteContinuation: CheckedContinuation<LifecycleDocument, Never>?
+    var suspendDelete = false
+    var deleteContinuation: CheckedContinuation<OperationResponse, Never>?
     private(set) var resummarizedIDs: [String] = []
-    private(set) var softDeletedIDs: [String] = []
+    private(set) var deletedIDs: [String] = []
 
     func library(cursor: CursorValue?, limit: Int) async throws -> LibraryPage {
         LibraryPage(items: [], nextCursor: nil, total: 0)
@@ -226,7 +209,6 @@ private final class ReaderMutationService: BiriServicing, JobMutationServicing, 
 
     func cancelJob(id: String) async throws -> OperationResponse { OperationResponse(ok: true) }
     func retryJob(id: String, emailEnabled: Bool?) async throws -> OperationResponse { OperationResponse(ok: true) }
-    func resumeJob(id: String, emailEnabled: Bool?) async throws -> OperationResponse { OperationResponse(ok: true) }
     func resummarizeJob(id: String, emailEnabled: Bool?) async throws -> JobCreation {
         resummarizedIDs.append(id)
         let decoder = JSONDecoder()
@@ -235,32 +217,14 @@ private final class ReaderMutationService: BiriServicing, JobMutationServicing, 
     }
     func deleteJob(id: String) async throws -> OperationResponse { OperationResponse(ok: true) }
     func deleteJobs(ids: [String]) async throws {}
-    func previewBulkDelete(filter: BulkDeleteFilter) async throws -> BulkDeletePreview {
-        BulkDeletePreview(
-            ok: true, matchedCount: 0, byStatus: [:], sample: [], sampleTruncatedCount: 0,
-            expiresAt: 2000, previewToken: "unused"
-        )
-    }
-    func executeBulkDelete(previewToken: String) async throws -> BulkDeleteResult {
-        BulkDeleteResult(ok: true, deletedCount: 0, cleanupPendingCount: 0, cleanupFailures: [], cleanupRetry: nil)
-    }
     func resendEmail(jobID: String) async throws -> OperationResponse { OperationResponse(ok: true) }
 
-    func trash() async throws -> TrashPage { TrashPage(ok: true, items: []) }
-    func softDeleteDocument(id: String, reason: String?) async throws -> LifecycleDocument {
-        softDeletedIDs.append(id)
-        if suspendSoftDelete {
-            suspendSoftDelete = false
-            return await withCheckedContinuation { softDeleteContinuation = $0 }
+    func deleteDocument(id: String) async throws -> OperationResponse {
+        deletedIDs.append(id)
+        if suspendDelete {
+            suspendDelete = false
+            return await withCheckedContinuation { deleteContinuation = $0 }
         }
-        return LifecycleDocument(id: id, title: "标题", author: nil, bvid: nil, cid: nil, deletedAt: 1000, deleteReason: reason)
-    }
-    func restoreDocument(id: String) async throws -> LifecycleDocument {
-        restoredIDs.append(id)
-        if failRestore { throw APIError.http(status: 500, message: "恢复失败") }
-        return LifecycleDocument(id: id, title: nil, author: nil, bvid: nil, cid: nil, deletedAt: nil, deleteReason: nil)
-    }
-    func purgeDocument(id: String, confirmedTitle: String) async throws -> DocumentPurgeResult {
-        DocumentPurgeResult(ok: true, id: id, purged: true, title: confirmedTitle, bvid: nil)
+        return OperationResponse(ok: true)
     }
 }

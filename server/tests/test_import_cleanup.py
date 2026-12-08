@@ -126,19 +126,6 @@ def test_audio_only_cleanup_keeps_uploaded_input(monkeypatch, tmp_path):
     assert not audio.exists()
 
 
-def test_bulk_targets_skip_external_input(monkeypatch, tmp_path):
-    monkeypatch.setattr(db.settings, "db_path", tmp_path / "jobs.db")
-    monkeypatch.setattr(cleanup.settings, "upload_storage_dir", tmp_path / "imports")
-    db.init_db()
-    job = repo.create_job("upload://input", JobOptions())
-    external = tmp_path / "outside.wav"
-    external.write_bytes(b"outside")
-    repo.set_source(job.id, "upload", job.id, "", input_path=str(external))
-
-    assert all(target["file_type"] != "input" for target in cleanup.collect_job_file_cleanup_targets(repo.get_job(job.id)))
-    assert external.exists()
-
-
 @pytest.mark.asyncio
 async def test_orphan_scan_only_removes_unreferenced_regular_import_files(monkeypatch, tmp_path):
     monkeypatch.setattr(db.settings, "db_path", tmp_path / "jobs.db")

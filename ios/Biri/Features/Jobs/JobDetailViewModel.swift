@@ -230,20 +230,6 @@ final class JobDetailViewModel {
         }
     }
 
-    func resume(using service: any JobDetailServicing) async {
-        guard beginMutation() else { return }
-        defer { isMutating = false }
-        do {
-            _ = try await service.resumeJob(id: jobID, emailEnabled: nil)
-            stop()
-            await load(using: service, quietly: true)
-            start(using: service)
-            noticeMessage = "已继续生成笔记"
-        } catch {
-            mutationFailed(error)
-        }
-    }
-
     func resummarize(using service: any JobDetailServicing) async {
         guard beginMutation() else { return }
         defer { isMutating = false }

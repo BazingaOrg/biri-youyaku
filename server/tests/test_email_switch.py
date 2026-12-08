@@ -109,7 +109,7 @@ async def test_resume_email_requires_both_switches(monkeypatch, email_job, enabl
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("action", ["create", "resummarize", "resume", "retry"])
+@pytest.mark.parametrize("action", ["create", "resummarize", "retry"])
 async def test_task_requests_cannot_override_disabled_email(monkeypatch, email_job, action):
     monkeypatch.setattr(job_routes, "start_job", Mock())
     monkeypatch.setattr(job_routes, "resume_job", Mock())
@@ -132,11 +132,7 @@ async def test_task_requests_cannot_override_disabled_email(monkeypatch, email_j
         job_id = response["job_id"]
     else:
         job_id = email_job.id
-        if action == "resume":
-            repo.update_status(job_id, JobStatus.TRANSCRIPT_READY)
-            await job_routes.resume(None, job_id, job_routes.ResumeJobPayload(options=options))
-        else:
-            repo.update_status(job_id, JobStatus.FAILED)
-            await job_routes.retry(None, job_id, job_routes.RetryJobPayload(options=options))
+        repo.update_status(job_id, JobStatus.FAILED)
+        await job_routes.retry(None, job_id, job_routes.RetryJobPayload(options=options))
 
     assert repo.get_job(job_id).options.email_enabled is False

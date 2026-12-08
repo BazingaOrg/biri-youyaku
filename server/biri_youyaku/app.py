@@ -14,6 +14,7 @@ from biri_youyaku.auth import expected_token
 from biri_youyaku.config import settings
 from biri_youyaku.db import close_all_connections, init_db
 from biri_youyaku.jobs import runner
+from biri_youyaku.jobs.batch import batch_manager
 from biri_youyaku.jobs.cleanup import (
     clean_tempfile_residues,
     cleanup_loop,
@@ -28,7 +29,6 @@ from biri_youyaku.rate_limit import limiter
 from biri_youyaku.routes import (
     config_public_router,
     config_router,
-    costs_router,
     healthz_router,
     jobs_router,
     library_router,
@@ -125,6 +125,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     await fail_stale_running_once()
     await scan_orphans_once()
     runner.prepare_startup()
+    batch_manager.prepare_startup()
     runner.recover_unfinished_jobs()
     cleanup_task = asyncio.create_task(cleanup_loop())
     warmup_task = asyncio.create_task(_warmup_asr())
@@ -132,6 +133,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     try:
         yield
     finally:
+        await batch_manager.shutdown()
         runner.begin_shutdown()
         unfinished_jobs = await runner.shutdown()
         for task in (cleanup_task, warmup_task, backfill_task):
@@ -186,13 +188,55 @@ async def _unhandled_exception_handler(request: Request, exc: Exception) -> JSON
     )
 
 
+class _UnhandledExceptionMiddleware:
+    """位于 CORSMiddleware 内层的 500 兜底中间件。
+
+    Starlette 把 `add_exception_handler(Exception, ...)` 挂在 CORSMiddleware 外层的
+    ServerErrorMiddleware 上，导致未捕获异常返回的 500 响应缺少 Access-Control-Allow-Origin，
+    跨域浏览器会直接报 `TypeError: Failed to fetch` 并吞掉真实错误。把它收在
+    CORSMiddleware 内层后，500 响应也能正常带上 CORS 头。
+    """
+
+    def __init__(self, app) -> None:
+        self.app = app
+
+    async def __call__(self, scope, receive, send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        response_started = False
+
+        async def send_wrapper(message) -> None:
+            nonlocal response_started
+            if message["type"] == "http.response.start":
+                response_started = True
+            await send(message)
+
+        try:
+            await self.app(scope, receive, send_wrapper)
+        except Exception:
+            if response_started:
+                raise
+            logging.getLogger("biri_youyaku.error").exception(
+                "Unhandled exception on %s %s", scope.get("method", "?"), scope.get("path", "?")
+            )
+            response = JSONResponse(
+                status_code=500,
+                content={"detail": "服务器内部错误，请稍后重试"},
+            )
+            await response(scope, receive, send)
+
+
 def create_app() -> FastAPI:
     app = FastAPI(title="Biri-Youyaku Server", version="0.1.0", lifespan=lifespan)
     # slowapi：超额自动 429，每路由用 @limiter.limit("...") 声明阈值
     app.state.limiter = limiter
     app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
     app.add_exception_handler(Exception, _unhandled_exception_handler)
+    # 中间件按 LIFO 包装：最先 add 在最内层，最后 add 的 CORSMiddleware 在最外层，
+    # 确保 429 与 500 响应都会带上 CORS 头。
     app.add_middleware(SlowAPIMiddleware)
+    app.add_middleware(_UnhandledExceptionMiddleware)
     app.add_middleware(
         CORSMiddleware,
         allow_origins=settings.cors_origins,
@@ -203,7 +247,6 @@ def create_app() -> FastAPI:
     )
     app.include_router(config_public_router)
     app.include_router(config_router)
-    app.include_router(costs_router)
     app.include_router(healthz_router)
     app.include_router(jobs_router)
     app.include_router(library_router)

@@ -105,50 +105,6 @@ async def test_resume_job_summarizes_transcript_ready(monkeypatch, tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_audio_only_job_clears_cached_llm_key(monkeypatch, tmp_path):
-    monkeypatch.setattr(db.settings, "db_path", tmp_path / "jobs.db")
-    runner._registry.reset_for_tests()
-    db.init_db()
-    job = repo.create_job(
-        "https://www.bilibili.com/video/BV123",
-        JobOptions(task_type="audio"),
-    )
-
-    async def fake_publish(job_id, event, data):
-        return None
-
-    async def fake_fetch_meta(url):
-        return VideoMeta(
-            url=url,
-            bvid="BV123",
-            cid=1,
-            title="Title",
-            author="Author",
-            duration=10,
-        )
-
-    async def fake_download_audio(job, video_meta, *, on_progress=None):
-        if on_progress is not None:
-            await on_progress({"status": "finished", "percent": 100})
-        audio_path = tmp_path / f"{job.id}.wav"
-        audio_path.write_text("audio", encoding="utf-8")
-        repo.set_audio_path(job.id, audio_path)
-        return audio_path
-
-    monkeypatch.setattr(runner.event_bus, "publish", fake_publish)
-    monkeypatch.setattr(runner, "fetch_meta", fake_fetch_meta)
-    monkeypatch.setattr(runner, "download_audio", fake_download_audio)
-
-    runner.start_job(job.id, llm_api_key="task-key")
-    await runner._registry.tasks[job.id]
-
-    completed = repo.get_job(job.id)
-    assert completed is not None
-    assert completed.status == JobStatus.COMPLETED
-    assert job.id not in runner._registry.llm_api_keys
-
-
-@pytest.mark.asyncio
 async def test_shutdown_drains_without_canceling_or_rewriting_active_job(monkeypatch, tmp_path):
     monkeypatch.setattr(db.settings, "db_path", tmp_path / "jobs.db")
     runner._registry.reset_for_tests()

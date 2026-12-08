@@ -1,5 +1,6 @@
 import logging
 
+import httpx
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 
 from biri_youyaku.auth import require_token
@@ -17,8 +18,18 @@ router = APIRouter(prefix="/v1/up", dependencies=[Depends(require_token)])
 async def resolve_up(request: Request, input: str = Query(..., min_length=1)) -> dict:
     try:
         mid = await space.resolve_mid(input)
+    except space.SpaceRateLimited as exc:
+        raise HTTPException(
+            status_code=503,
+            detail=f"B 站风控拦截（{exc}）。请稍后重试；若持续失败，请检查或更新 server/.env 中的 BILI_SESSDATA / BILI_BUVID3 / BILI_BILI_JCT。",
+        ) from exc
+    except space.SpaceUpstreamError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
     except space.SpaceFetchError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except (httpx.HTTPError, RuntimeError, ValueError) as exc:
+        logger.warning("resolve_up failed for %s: %s", input, exc)
+        raise HTTPException(status_code=502, detail="解析 UP 主信息失败，请稍后重试") from exc
     return {"ok": True, "mid": mid}
 
 
@@ -35,13 +46,18 @@ async def up_videos(
         result = await space.fetch_up_videos(mid, page=page, keyword=keyword, order=order)
     except space.SpaceRateLimited as exc:
         # 风控 / 频控。用 503 让前端能拿到 detail（429 通道是通用文案），
-        # 并提示配置 SESSDATA 提升成功率。
+        # 并提示检查或更新 B 站 Cookie。
         raise HTTPException(
             status_code=503,
-            detail=f"B 站风控拦截（{exc}）。稍后重试；在 server/.env 配置 BILI_SESSDATA 可显著提升成功率。",
+            detail=f"B 站风控拦截（{exc}）。请稍后重试；若持续失败，请更新 server/.env 中的 BILI_SESSDATA / BILI_BUVID3 / BILI_BILI_JCT。",
         ) from exc
+    except space.SpaceUpstreamError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
     except space.SpaceFetchError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except httpx.HTTPError as exc:
+        logger.warning("up_videos upstream error for mid=%s page=%s: %s", mid, page, exc)
+        raise HTTPException(status_code=502, detail="连接 B 站失败，请稍后重试") from exc
 
     status_by_bvid = repo.summary_status_for_bvids([v.bvid for v in result.videos])
     videos = []

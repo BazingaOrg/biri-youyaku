@@ -20,12 +20,12 @@ final class ReaderViewModel {
     private(set) var matches: [ReaderMatch] = []
     private(set) var currentMatchIndex = 0
     private(set) var regeneratedJobID: String?
-    private(set) var didMoveToTrash = false
+    private(set) var didDelete = false
     var selectedTab: ReaderTab
     var transcriptQuery = ""
     var isLoading = false
     var isRegenerating = false
-    var isUpdatingTrash = false
+    var isDeleting = false
     var errorMessage: String?
     var actionErrorMessage: String?
     var feedbackMessage: String?
@@ -75,11 +75,11 @@ final class ReaderViewModel {
     }
 
     var canRegenerate: Bool {
-        content != nil && regenerationJobID != nil && !isRegenerating && !isUpdatingTrash && !didMoveToTrash
+        content != nil && regenerationJobID != nil && !isRegenerating && !isDeleting && !didDelete
     }
 
-    var canSoftDelete: Bool {
-        content != nil && documentID != nil && !isRegenerating && !isUpdatingTrash && !didMoveToTrash
+    var canDelete: Bool {
+        content != nil && documentID != nil && !isRegenerating && !isDeleting && !didDelete
     }
 
     func load(using service: any BiriServicing) async {
@@ -119,7 +119,7 @@ final class ReaderViewModel {
             guard currentGeneration == generation else { return }
             content = loaded
             blocks = MarkdownParser.parse(loaded.markdown)
-            didMoveToTrash = loaded.document.deletedAt != nil
+            didDelete = false
             initialNoteBlockID = Self.noteBlockID(
                 for: destination.initialChunkOrd,
                 content: loaded,
@@ -172,26 +172,21 @@ final class ReaderViewModel {
         }
     }
 
-    func setTrashed(_ trashed: Bool, using service: any LibraryLifecycleServicing) async {
-        guard let documentID, content != nil, !isRegenerating, !isUpdatingTrash,
-              trashed != didMoveToTrash else { return }
+    func deleteDocument(using service: any LibraryLifecycleServicing) async {
+        guard let documentID, content != nil, !isRegenerating, !isDeleting, !didDelete else { return }
         mutationGeneration += 1
         let currentMutation = mutationGeneration
         let currentGeneration = generation
-        isUpdatingTrash = true
+        isDeleting = true
         actionErrorMessage = nil
         feedbackMessage = nil
         defer {
-            if currentMutation == mutationGeneration { isUpdatingTrash = false }
+            if currentMutation == mutationGeneration { isDeleting = false }
         }
         do {
-            if trashed {
-                _ = try await service.softDeleteDocument(id: documentID, reason: "从 iOS 阅读页移到回收站")
-            } else {
-                _ = try await service.restoreDocument(id: documentID)
-            }
+            _ = try await service.deleteDocument(id: documentID)
             guard currentMutation == mutationGeneration, currentGeneration == generation else { return }
-            didMoveToTrash = trashed
+            didDelete = true
         } catch {
             guard currentMutation == mutationGeneration,
                   currentGeneration == generation,

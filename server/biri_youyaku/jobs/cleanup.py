@@ -126,77 +126,6 @@ def delete_job_files(job: Job, *, audio_only: bool = False) -> None:
         discard_job_input(job)
 
 
-def collect_job_file_cleanup_targets(job: Job) -> list[dict[str, str]]:
-    """Snapshot every known file before a bulk-delete transaction commits."""
-    targets: list[dict[str, str]] = []
-    if job.audio_path:
-        audio_path = Path(job.audio_path)
-        targets.append(
-            {"job_id": job.id, "file_type": "audio", "path": str(_resolved_path(audio_path))}
-        )
-        try:
-            siblings = list(audio_path.parent.glob(f"{job.id}*"))
-        except OSError:
-            logger.warning("Failed to list audio files for job %s", job.id, exc_info=True)
-            targets.append(
-                {
-                    "job_id": job.id,
-                    "file_type": "audio_siblings",
-                    "path": str(_resolved_path(audio_path.parent)),
-                }
-            )
-        else:
-            targets.extend(
-                {
-                    "job_id": job.id,
-                    "file_type": "audio",
-                    "path": str(_resolved_path(sibling)),
-                }
-                for sibling in siblings
-                if sibling.is_file()
-            )
-    if job.summary_path:
-        from biri_youyaku.modules.storage import summary as summary_storage
-
-        summary_path = summary_storage.resolve_stored_path(job.summary_path)
-        targets.append(
-            {
-                "job_id": job.id,
-                "file_type": "summary",
-                "path": str(_resolved_path(summary_path)),
-            }
-        )
-    if job.source_provider == "upload" and job.input_path:
-        input_path = _upload_path(job.input_path)
-        if input_path is not None:
-            targets.append({"job_id": job.id, "file_type": "input", "path": str(input_path)})
-    return targets
-
-
-def delete_job_file_targets_with_result(targets: list[dict[str, str]]) -> list[dict[str, str]]:
-    """Delete a pre-commit file snapshot and return any post-commit failures."""
-    failures: list[dict[str, str]] = []
-    for target in targets:
-        path = Path(target["path"])
-        try:
-            if target["file_type"] == "audio_siblings":
-                for sibling in path.glob(f"{target['job_id']}*"):
-                    if sibling.is_file():
-                        sibling.unlink()
-            elif target["file_type"] == "input":
-                input_path = _upload_path(path)
-                if input_path is not None:
-                    input_path.unlink()
-            elif path.is_file():
-                path.unlink()
-        except OSError:
-            logger.warning(
-                "Failed to remove %s file for job %s", target["file_type"], target["job_id"], exc_info=True
-            )
-            failures.append(target)
-    return failures
-
-
 def discard_job_audio(job: Job, *, touch: bool = True) -> bool:
     if not job.audio_path:
         return False
@@ -206,65 +135,6 @@ def discard_job_audio(job: Job, *, touch: bool = True) -> bool:
         return False
     repo.clear_audio_path(job.id, touch=touch)
     return True
-
-
-def enqueue_pending_file_cleanup(failures: list[dict[str, str]]) -> None:
-    """Persist post-commit failures so maintenance can retry them immediately.
-
-    The caller has already committed job deletion.  Paths stay internal and are
-    never sent to the browser, while the returned API response reports a count
-    and file type for observability.
-    """
-    now = repo.now_ms()
-    rows = [
-        (failure["path"], failure["job_id"], failure["file_type"], now, now)
-        for failure in failures
-        if failure.get("path")
-    ]
-    if not rows:
-        return
-    with connect() as connection:
-        connection.executemany(
-            """INSERT INTO pending_file_cleanup (path, job_id, file_type, created_at, updated_at)
-               VALUES (?, ?, ?, ?, ?)
-               ON CONFLICT(path) DO UPDATE SET job_id=excluded.job_id, file_type=excluded.file_type,
-                 updated_at=excluded.updated_at""",
-            rows,
-        )
-
-
-def retry_pending_file_cleanup_once() -> int:
-    """Retry every explicitly recorded post-commit cleanup failure once."""
-    with connect() as connection:
-        rows = connection.execute(
-            "SELECT path, job_id, file_type FROM pending_file_cleanup ORDER BY updated_at, path"
-        ).fetchall()
-    removed = 0
-    for row in rows:
-        path = Path(row["path"])
-        try:
-            if row["file_type"] == "audio_siblings":
-                for sibling in path.glob(f"{row['job_id']}*"):
-                    if sibling.is_file():
-                        sibling.unlink()
-            elif row["file_type"] == "input":
-                input_path = _upload_path(path)
-                if input_path is not None:
-                    input_path.unlink()
-            elif path.is_file():
-                path.unlink()
-        except OSError as exc:
-            with connect() as connection:
-                connection.execute(
-                    "UPDATE pending_file_cleanup SET attempts=attempts+1, updated_at=?, last_error=? WHERE path=?",
-                    (repo.now_ms(), str(exc)[:1000], str(path)),
-                )
-            logger.warning("Failed to retry pending file cleanup for %s", path, exc_info=True)
-        else:
-            with connect() as connection:
-                connection.execute("DELETE FROM pending_file_cleanup WHERE path=?", (str(path),))
-            removed += 1
-    return removed
 
 
 # --- 主循环：每轮做哪些事 -------------------------------------------------------
@@ -417,7 +287,6 @@ def _scan_upload_orphans(directory: Path, known_paths: set[str], retention_days:
 
 def scan_orphans_once_sync() -> dict[str, int]:
     """文件 → DB 反向校验：DB 不引用的文件清掉。"""
-    retry_pending_file_cleanup_once()
     retention = max(0, ORPHAN_FILE_RETENTION_DAYS)
     audio_dir = Path(settings.audio_storage_dir)
     summary_dir = Path(settings.summary_storage_dir)

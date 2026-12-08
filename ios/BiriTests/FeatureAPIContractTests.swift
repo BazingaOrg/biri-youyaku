@@ -69,7 +69,7 @@ final class FeatureAPIContractTests: XCTestCase {
         let client = makeClient { request in
             let path = request.url!.path()
             switch path {
-            case "/v1/jobs/job-1/cancel", "/v1/jobs/job-1/retry", "/v1/jobs/job-1/resume", "/v1/jobs/job-1/email":
+            case "/v1/jobs/job-1/cancel", "/v1/jobs/job-1/retry", "/v1/jobs/job-1/email":
                 XCTAssertEqual(request.httpMethod, "POST")
             case "/v1/jobs/job-1", "/v1/jobs/job-2":
                 XCTAssertEqual(request.httpMethod, "DELETE")
@@ -82,7 +82,6 @@ final class FeatureAPIContractTests: XCTestCase {
 
         try await client.cancelJob(id: "job-1")
         try await client.retryJob(id: "job-1", emailEnabled: true)
-        try await client.resumeJob(id: "job-1", emailEnabled: nil)
         try await client.resendEmail(jobID: "job-1")
         try await client.deleteJobs(ids: ["job-1", "job-2"])
 
@@ -109,7 +108,8 @@ final class FeatureAPIContractTests: XCTestCase {
         }
     }
 
-    func testLibraryFiltersTrashAndTitleConfirmedPurgeMatchBackend() async throws {
+    func testLibraryFiltersAndDeleteMatchBackend() async throws {
+        var deletedPaths: [String] = []
         let client = makeClient { request in
             let path = request.url!.path()
             switch path {
@@ -118,19 +118,10 @@ final class FeatureAPIContractTests: XCTestCase {
                 XCTAssertEqual(self.queryItem("tag", in: request), "机器学习")
                 XCTAssertEqual(self.queryItem("cursor", in: request), "1000")
                 return self.response(request, json: #"{"items":[],"next_cursor":null,"total":0}"#)
-            case "/v1/library/trash":
-                return self.response(request, json: #"{"ok":true,"items":[{"document_id":"doc-1","title":"旧笔记","author":"作者","provider":"bilibili","source_id":"BV1","source_part":"","bvid":"BV1","deleted_at":1000,"expires_at":2000,"days_left":6}]}"#)
-            case "/v1/knowledge/documents/doc-1/soft-delete":
-                let body = try self.jsonBody(request)
-                XCTAssertEqual(body["reason"] as? String, "不再需要")
-                return self.response(request, json: #"{"ok":true,"document":{"id":"doc-1","title":"旧笔记","author":"作者","bvid":"BV1","cid":2,"deleted_at":1000,"delete_reason":"不再需要"}}"#)
-            case "/v1/knowledge/documents/doc-1/restore":
-                return self.response(request, json: #"{"ok":true,"document":{"id":"doc-1","title":"旧笔记","author":"作者","bvid":"BV1","cid":2,"deleted_at":null}}"#)
-            case "/v1/knowledge/documents/doc-1/purge":
-                let body = try self.jsonBody(request)
-                XCTAssertEqual(body["confirm"] as? Bool, true)
-                XCTAssertEqual(body["confirm_title"] as? String, "旧笔记")
-                return self.response(request, json: #"{"ok":true,"id":"doc-1","purged":true,"title":"旧笔记","bvid":"BV1"}"#)
+            case "/v1/library/documents/doc-1":
+                XCTAssertEqual(request.httpMethod, "DELETE")
+                deletedPaths.append(path)
+                return self.response(request, json: #"{"ok":true}"#)
             default:
                 XCTFail("Unexpected path: \(path)")
                 return self.response(request, status: 404, json: #"{"detail":"not found"}"#)
@@ -138,46 +129,13 @@ final class FeatureAPIContractTests: XCTestCase {
         }
 
         _ = try await client.library(cursor: CursorValue("1000"), limit: 20, up: "42", tag: "机器学习")
-        let trash = try await client.trash()
-        let deleted = try await client.softDeleteDocument(id: "doc-1", reason: "不再需要")
-        let restored = try await client.restoreDocument(id: "doc-1")
-        let purged = try await client.purgeDocument(id: "doc-1", confirmedTitle: "旧笔记")
+        let deleted = try await client.deleteDocument(id: "doc-1")
 
-        XCTAssertEqual(trash.items.first?.daysLeft, 6)
-        XCTAssertEqual(deleted.deleteReason, "不再需要")
-        XCTAssertNil(restored.deletedAt)
-        XCTAssertTrue(purged.purged)
+        XCTAssertTrue(deleted.ok)
+        XCTAssertEqual(deletedPaths, ["/v1/library/documents/doc-1"])
     }
 
-    func testBulkDeletePreviewTokenIsTheOnlyExecuteInput() async throws {
-        let client = makeClient { request in
-            switch request.url!.path() {
-            case "/v1/jobs/bulk-delete/preview":
-                let body = try self.jsonBody(request)
-                XCTAssertEqual(body["query"] as? String, "旧任务")
-                XCTAssertEqual(body["tag"] as? String, "历史")
-                return self.response(request, json: #"{"ok":true,"matched_count":1,"by_status":{"COMPLETED":1,"FAILED":0,"CANCELED":0},"sample":[{"id":"job-1","title":"旧任务","author":null,"created_at":1000,"status":"COMPLETED"}],"sample_truncated_count":0,"expires_at":2000,"preview_token":"signed-preview"}"#)
-            case "/v1/jobs/bulk-delete/execute":
-                let body = try self.jsonBody(request)
-                XCTAssertEqual(body.count, 1)
-                XCTAssertEqual(body["preview_token"] as? String, "signed-preview")
-                return self.response(request, json: #"{"ok":true,"deleted_count":1,"cleanup_pending_count":0,"cleanup_failures":[],"cleanup_retry":null}"#)
-            default:
-                XCTFail("Unexpected path: \(request.url!.path())")
-                return self.response(request, status: 404, json: #"{"detail":"not found"}"#)
-            }
-        }
-
-        let preview = try await client.previewBulkDelete(filter: BulkDeleteFilter(query: "旧任务", tag: "历史"))
-        let result = try await client.executeBulkDelete(previewToken: preview.previewToken)
-
-        XCTAssertEqual(preview.sample.first?.status, .completed)
-        XCTAssertEqual(result.deletedCount, 1)
-        XCTAssertEqual(result.cleanupPendingCount, 0)
-    }
-
-    func testUPAndDistillContractsUseCatalogAndRunIdentifiers() async throws {
-        let runJSON = #"{"id":"run-1","mid":42,"up_name":"作者","status":"PENDING","video_limit":20,"counters":{"videos_total":0,"videos_transcribed":0,"videos_extracted":0,"videos_failed":0,"failed_bvids":[]},"error":null,"dir_path":"/data/distill/42","created_at":1000,"updated_at":1000}"#
+    func testUPCatalogContractUsesCatalogIdentifiers() async throws {
         let client = makeClient { request in
             let path = request.url!.path()
             switch path {
@@ -189,19 +147,6 @@ final class FeatureAPIContractTests: XCTestCase {
                 XCTAssertEqual(self.queryItem("keyword", in: request), "Swift")
                 XCTAssertEqual(self.queryItem("order", in: request), "click")
                 return self.response(request, json: #"{"ok":true,"mid":42,"author":"作者","total":1,"page":2,"page_size":30,"has_more":false,"videos":[{"bvid":"BV1","title":"视频","cover":"https://example.com/cover.jpg","pubdate":1000,"duration":61,"url":"https://www.bilibili.com/video/BV1","status":"COMPLETED","job_id":"job-1","document_id":"doc-1"}]}"#)
-            case "/v1/up/42/distill":
-                if request.httpMethod == "DELETE" { return self.response(request, json: #"{"ok":true}"#) }
-                let body = try self.jsonBody(request)
-                XCTAssertEqual(body["video_limit"] as? Int, 20)
-                return self.response(request, json: "{\"ok\":true,\"run\":\(runJSON)}")
-            case "/v1/distill/run-1":
-                return self.response(request, json: "{\"ok\":true,\"run\":\(runJSON)}")
-            case "/v1/up/42/distill/latest":
-                return self.response(request, json: #"{"ok":true,"run":null}"#)
-            case "/v1/distill/run-1/cancel":
-                return self.response(request, json: #"{"ok":true}"#)
-            case "/v1/distill/run-1/corpus":
-                return self.response(request, json: "{\"ok\":true,\"run_id\":\"run-1\",\"corpus\":\"# 语料\"}")
             default:
                 XCTFail("Unexpected path: \(path)")
                 return self.response(request, status: 404, json: #"{"detail":"not found"}"#)
@@ -210,17 +155,8 @@ final class FeatureAPIContractTests: XCTestCase {
 
         let resolution = try await client.resolveUP(input: "https://space.bilibili.com/42")
         let catalog = try await client.upVideos(mid: resolution.mid, page: 2, keyword: "Swift", order: .click)
-        let run = try await client.startDistill(mid: 42, videoLimit: 20)
-        let status = try await client.distillStatus(id: run.id)
-        let latest = try await client.latestDistill(mid: 42)
-        let corpus = try await client.distillCorpus(id: run.id)
-        try await client.cancelDistill(id: run.id)
-        try await client.deleteDistill(mid: 42)
 
         XCTAssertEqual(catalog.videos.first?.status, .completed)
-        XCTAssertEqual(status.counters.videosTotal, 0)
-        XCTAssertNil(latest)
-        XCTAssertEqual(corpus.corpus, "# 语料")
     }
 
     func testJobSSEDecodesSnapshotProgressAndCumulativeSummary() async throws {
@@ -275,33 +211,6 @@ final class FeatureAPIContractTests: XCTestCase {
         XCTAssertEqual(segment.done, 1)
         guard case let .error(error) = events[6] else { return XCTFail("Expected error event") }
         XCTAssertEqual(error.message, "失败原因")
-    }
-
-    func testDistillSSESeparatesFullSnapshotFromStatusDelta() async throws {
-        let sse = """
-        event: status
-        data: {"id":"run-1","mid":42,"up_name":"作者","status":"PREPARING_TRANSCRIPTS","video_limit":20,"counters":{"videos_total":3,"videos_transcribed":0,"videos_extracted":0,"videos_failed":0,"failed_bvids":[]},"error":null,"dir_path":"/data/distill/42","created_at":1000,"updated_at":1000}
-
-        event: status
-        data: {"status":"EXTRACTING","videos_total":3,"videos_transcribed":2,"videos_extracted":1}
-
-        """
-        let client = makeClient { request in
-            XCTAssertEqual(request.url!.path(), "/v1/distill/run-1/events")
-            return self.response(request, body: sse, contentType: "text/event-stream")
-        }
-
-        var events: [DistillEvent] = []
-        for try await event in client.distillEvents(id: "run-1") {
-            events.append(event)
-        }
-
-        XCTAssertEqual(events.count, 2)
-        guard case let .snapshot(snapshot) = events[0] else { return XCTFail("Expected full snapshot") }
-        XCTAssertEqual(snapshot.counters.videosTotal, 3)
-        guard case let .status(update) = events[1] else { return XCTFail("Expected status delta") }
-        XCTAssertEqual(update.status, .extracting)
-        XCTAssertEqual(update.videosTranscribed, 2)
     }
 
     private func makeClient(handler: @escaping (URLRequest) throws -> (HTTPURLResponse, Data)) -> APIClient {

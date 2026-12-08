@@ -1,13 +1,14 @@
 import {useCallback, useEffect, useMemo, useRef, useState} from 'react'
 import {Link} from 'wouter'
 import {Trash2} from 'lucide-react'
-import {ApiError, deleteJob, getJob, listJobs, type Job} from '../lib/api'
+import {ApiError, deleteJob, getJob, listJobBatches, listJobs, type Job, type JobBatch} from '../lib/api'
 import {useRefreshTaskAlerts} from '../hooks/useTaskAlerts'
 import {useTaskDeletion} from '../hooks/useTaskDeletion'
 import {docHref} from '../lib/docNav'
 import {formatDate, formatStatus} from '../lib/format'
 import {isRunning} from '../lib/jobStatus'
 import {BackButton} from '../components/BackButton'
+import {BatchStatusBanner} from '../components/BatchStatusBanner'
 import {Button} from '../components/Button'
 import {ConfirmDialog} from '../components/ConfirmDialog'
 import {RabbitScene} from '../components/Rabbit'
@@ -38,7 +39,8 @@ export function TasksPage() {
   const [nextCursor, setNextCursor] = useState<string | null>(null)
   const [loadingMore, setLoadingMore] = useState(false)
   const [selected, setSelected] = useState<Set<string>>(() => new Set())
-  const [legacyDelete, setLegacyDelete] = useState<Job | null>(null)
+  const [batches, setBatches] = useState<JobBatch[]>([])
+  const [noteDeleteTarget, setNoteDeleteTarget] = useState<Job | null>(null)
   const [confirmOpen, setConfirmOpen] = useState(false)
   const [deleting, setDeleting] = useState(false)
   const loadGenerationRef = useRef(0)
@@ -90,9 +92,14 @@ export function TasksPage() {
 
   useEffect(() => {
     void loadFirstPage()
+    const batchController = new AbortController()
+    void listJobBatches({}, {signal: batchController.signal})
+      .then((res) => setBatches(res.batches))
+      .catch(() => {})
     return () => {
       loadGenerationRef.current += 1
       activeLoadRef.current?.controller.abort()
+      batchController.abort()
     }
   }, [loadFirstPage])
 
@@ -112,6 +119,11 @@ export function TasksPage() {
     try {
       const response = await listJobs({active_only: true}, {signal: controller.signal})
       if (controller.signal.aborted || generation !== loadGenerationRef.current) return
+      void listJobBatches({}, {signal: controller.signal})
+        .then((res) => {
+          if (!controller.signal.aborted) setBatches(res.batches)
+        })
+        .catch(() => {})
       const activeIds = new Set(response.jobs.map((job) => job.id))
       const terminalSnapshots = await Promise.allSettled(
         previousActiveIds
@@ -268,7 +280,7 @@ export function TasksPage() {
       toast.error('无法删除', '请先取消进行中的任务再删除')
       return
     }
-    if (job.read_id === job.id) setLegacyDelete(job)
+    if (job.read_id) setNoteDeleteTarget(job)
     else schedule(job)
   }
 
@@ -276,7 +288,18 @@ export function TasksPage() {
     <div className="mx-auto w-full max-w-5xl">
       <BackButton href="/" label="全部笔记" />
       <h1 className="mt-3 text-2xl font-semibold tracking-[-0.012em]">管理任务记录</h1>
-      <p className="mt-1 text-sm text-muted">删除任务后，已登记到资料库的笔记还在。</p>
+      <p className="mt-1 text-sm text-muted">删除已完成任务会一并删除对应笔记。</p>
+      {batches.some((b) => b.status === 'RUNNING' || b.status === 'PAUSED') ? (
+        <div className="mt-4">
+          <BatchStatusBanner
+            batches={batches}
+            onUpdated={(updated) => {
+              setBatches((current) => current.map((item) => (item.id === updated.id ? updated : item)))
+              void refreshTaskAlerts()
+            }}
+          />
+        </div>
+      ) : null}
       {!loading && deletableJobs.length > 0 ? (
         <div className="mt-4 flex min-h-11 items-center justify-between gap-3">
           <label className="inline-flex items-center gap-2 text-sm text-muted">
@@ -381,15 +404,15 @@ export function TasksPage() {
         ) : null}
       </div>
       <ConfirmDialog
-        open={legacyDelete != null}
+        open={noteDeleteTarget != null}
         danger
-        title="删除任务和旧版笔记？"
-        description="这篇笔记仅保存在任务中。撤销时间结束后，任务和笔记都会删除。"
+        title="删除任务和对应笔记？"
+        description="撤销时间结束后，这条任务记录和对应笔记都会一并删除。"
         confirmLabel="删除"
-        onCancel={() => setLegacyDelete(null)}
+        onCancel={() => setNoteDeleteTarget(null)}
         onConfirm={() => {
-          if (legacyDelete) schedule(legacyDelete)
-          setLegacyDelete(null)
+          if (noteDeleteTarget) schedule(noteDeleteTarget)
+          setNoteDeleteTarget(null)
         }}
       />
       <ConfirmDialog
@@ -397,7 +420,7 @@ export function TasksPage() {
         danger
         loading={deleting}
         title={`删除 ${selectedJobs.length} 条任务记录`}
-        description={selectedJobs.some(job => job.read_id === job.id) ? "所选任务包含旧版笔记，删除任务会一并删除这些笔记。" : "删除所选任务记录，已登记到资料库的笔记还在。"}
+        description={selectedJobs.some((job) => Boolean(job.read_id)) ? '所选包含已完成任务，删除后会一并删除对应笔记。' : '删除所选任务记录后不可恢复。'}
         confirmLabel="删除所选"
         onCancel={() => {
           if (!deleting) setConfirmOpen(false)

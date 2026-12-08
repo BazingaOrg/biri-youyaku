@@ -78,26 +78,6 @@ final class CreateJobViewModelTests: XCTestCase {
         XCTAssertNil(viewModel.destination)
     }
 
-    func testTrashedSourceRestoresThroughLifecycleAPIAndOpensDocument() async {
-        let service = CreateJobMockService()
-        service.resolution = makeResolution(trashed: .init(documentId: "doc-trash", title: "回收站笔记", daysLeft: 4))
-        service.restoredDocument = LifecycleDocument(
-            id: "doc-trash", title: "回收站笔记", author: nil, bvid: nil, cid: nil,
-            deletedAt: nil, deleteReason: nil
-        )
-        let viewModel = CreateJobViewModel()
-        viewModel.url = "https://example.com/video"
-        await viewModel.resolve(using: service)
-
-        await viewModel.restoreTrashed(using: service)
-
-        XCTAssertEqual(service.restoredIDs, ["doc-trash"])
-        XCTAssertEqual(
-            viewModel.destination,
-            .reader(ReaderDestination(id: "doc-trash", title: "回收站笔记", kind: .document))
-        )
-    }
-
     func testLateResolutionCannotAppearAfterURLChanges() async {
         let service = CreateJobMockService()
         service.suspendResolve = true
@@ -122,12 +102,11 @@ final class CreateJobViewModelTests: XCTestCase {
     private func makeResolution(
         canonicalURL: String = "https://example.com/video",
         existing: SourceResolution.ExistingDocument? = nil,
-        trashed: SourceResolution.TrashedDocument? = nil,
         activeJobId: String? = nil
     ) -> SourceResolution {
         SourceResolution(
             provider: "bilibili", sourceId: "BV1", sourcePart: "", canonicalUrl: canonicalURL,
-            existing: existing, trashed: trashed, activeJobId: activeJobId
+            existing: existing, activeJobId: activeJobId
         )
     }
 
@@ -146,7 +125,7 @@ final class CreateJobViewModelTests: XCTestCase {
     }
 }
 
-private final class CreateJobMockService: SourceServicing, LibraryLifecycleServicing {
+private final class CreateJobMockService: SourceServicing {
     struct CreateCall {
         let url: String
         let dedupe: Bool
@@ -155,12 +134,10 @@ private final class CreateJobMockService: SourceServicing, LibraryLifecycleServi
 
     var resolution: SourceResolution!
     var creation: JobCreation!
-    var restoredDocument: LifecycleDocument!
     var suspendResolve = false
     var resolveContinuation: CheckedContinuation<SourceResolution, Never>?
     private(set) var resolvedURLs: [String] = []
     private(set) var createCalls: [CreateCall] = []
-    private(set) var restoredIDs: [String] = []
 
     func sourceCapabilities() async throws -> SourceCapabilities { throw APIError.invalidResponse }
 
@@ -176,24 +153,5 @@ private final class CreateJobMockService: SourceServicing, LibraryLifecycleServi
     func createJob(url: String, dedupe: Bool, emailEnabled: Bool?) async throws -> JobCreation {
         createCalls.append(CreateCall(url: url, dedupe: dedupe, emailEnabled: emailEnabled))
         return creation
-    }
-
-    func restoreDocument(id: String) async throws -> LifecycleDocument {
-        restoredIDs.append(id)
-        return restoredDocument
-    }
-
-    func library(cursor: CursorValue?, limit: Int, up: String?, tag: String?) async throws -> LibraryPage {
-        LibraryPage(items: [], nextCursor: nil, total: 0)
-    }
-
-    func trash() async throws -> TrashPage { TrashPage(ok: true, items: []) }
-
-    func softDeleteDocument(id: String, reason: String?) async throws -> LifecycleDocument {
-        throw APIError.invalidResponse
-    }
-
-    func purgeDocument(id: String, confirmedTitle: String) async throws -> DocumentPurgeResult {
-        throw APIError.invalidResponse
     }
 }

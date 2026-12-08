@@ -28,36 +28,20 @@ protocol SourceServicing {
 protocol JobMutationServicing {
     func cancelJob(id: String) async throws -> OperationResponse
     func retryJob(id: String, emailEnabled: Bool?) async throws -> OperationResponse
-    func resumeJob(id: String, emailEnabled: Bool?) async throws -> OperationResponse
     func resummarizeJob(id: String, emailEnabled: Bool?) async throws -> JobCreation
     func deleteJob(id: String) async throws -> OperationResponse
     func deleteJobs(ids: [String]) async throws
-    func previewBulkDelete(filter: BulkDeleteFilter) async throws -> BulkDeletePreview
-    func executeBulkDelete(previewToken: String) async throws -> BulkDeleteResult
     func resendEmail(jobID: String) async throws -> OperationResponse
 }
 
 protocol LibraryLifecycleServicing {
     func library(cursor: CursorValue?, limit: Int, up: String?, tag: String?) async throws -> LibraryPage
-    func trash() async throws -> TrashPage
-    func softDeleteDocument(id: String, reason: String?) async throws -> LifecycleDocument
-    func restoreDocument(id: String) async throws -> LifecycleDocument
-    func purgeDocument(id: String, confirmedTitle: String) async throws -> DocumentPurgeResult
+    func deleteDocument(id: String) async throws -> OperationResponse
 }
 
 protocol UPServicing {
     func resolveUP(input: String) async throws -> UPResolution
     func upVideos(mid: Int, page: Int, keyword: String, order: UPCatalogOrder) async throws -> UPCatalogPage
-}
-
-protocol DistillServicing {
-    func startDistill(mid: Int, videoLimit: Int) async throws -> DistillRun
-    func distillStatus(id: String) async throws -> DistillRun
-    func latestDistill(mid: Int) async throws -> DistillRun?
-    func cancelDistill(id: String) async throws -> OperationResponse
-    func distillCorpus(id: String) async throws -> DistillCorpus
-    func deleteDistill(mid: Int) async throws -> OperationResponse
-    func distillEvents(id: String) -> AsyncThrowingStream<DistillEvent, Error>
 }
 
 protocol JobEventServicing {
@@ -118,7 +102,7 @@ enum APIError: LocalizedError {
 }
 
 struct APIClient: BiriServicing, SourceServicing, JobMutationServicing, LibraryLifecycleServicing,
-    UPServicing, DistillServicing, JobEventServicing {
+    UPServicing, JobEventServicing {
     let baseURL: URL
     let token: String?
     let session: URLSession
@@ -225,15 +209,6 @@ struct APIClient: BiriServicing, SourceServicing, JobMutationServicing, LibraryL
         )
     }
 
-    @discardableResult
-    func resumeJob(id: String, emailEnabled: Bool? = nil) async throws -> OperationResponse {
-        try await request(
-            path: "/v1/jobs/\(id.escapingPathComponent)/resume",
-            method: "POST",
-            body: JobOptionsEnvelope(options: JobOptionsRequest(emailEnabled: emailEnabled))
-        )
-    }
-
     func resummarizeJob(id: String, emailEnabled: Bool? = nil) async throws -> JobCreation {
         try await request(
             path: "/v1/jobs/\(id.escapingPathComponent)/resummarize",
@@ -259,50 +234,14 @@ struct APIClient: BiriServicing, SourceServicing, JobMutationServicing, LibraryL
         }
     }
 
-    func previewBulkDelete(filter: BulkDeleteFilter) async throws -> BulkDeletePreview {
-        try await request(path: "/v1/jobs/bulk-delete/preview", method: "POST", body: filter)
-    }
-
-    func executeBulkDelete(previewToken: String) async throws -> BulkDeleteResult {
-        try await request(
-            path: "/v1/jobs/bulk-delete/execute",
-            method: "POST",
-            body: BulkDeleteExecuteRequest(previewToken: previewToken)
-        )
-    }
-
     @discardableResult
     func resendEmail(jobID: String) async throws -> OperationResponse {
         try await request(path: "/v1/jobs/\(jobID.escapingPathComponent)/email", method: "POST")
     }
 
-    func trash() async throws -> TrashPage {
-        try await get(path: "/v1/library/trash")
-    }
-
-    func softDeleteDocument(id: String, reason: String? = nil) async throws -> LifecycleDocument {
-        let response: LifecycleDocumentResponse = try await request(
-            path: "/v1/knowledge/documents/\(id.escapingPathComponent)/soft-delete",
-            method: "POST",
-            body: SoftDeleteDocumentRequest(reason: reason)
-        )
-        return response.document
-    }
-
-    func restoreDocument(id: String) async throws -> LifecycleDocument {
-        let response: LifecycleDocumentResponse = try await request(
-            path: "/v1/knowledge/documents/\(id.escapingPathComponent)/restore",
-            method: "POST"
-        )
-        return response.document
-    }
-
-    func purgeDocument(id: String, confirmedTitle: String) async throws -> DocumentPurgeResult {
-        try await request(
-            path: "/v1/knowledge/documents/\(id.escapingPathComponent)/purge",
-            method: "POST",
-            body: PurgeDocumentRequest(confirm: true, confirmTitle: confirmedTitle)
-        )
+    @discardableResult
+    func deleteDocument(id: String) async throws -> OperationResponse {
+        try await request(path: "/v1/library/documents/\(id.escapingPathComponent)", method: "DELETE")
     }
 
     func resolveUP(input: String) async throws -> UPResolution {
@@ -321,49 +260,10 @@ struct APIClient: BiriServicing, SourceServicing, JobMutationServicing, LibraryL
         return try await get(path: "/v1/up/\(mid)/videos", query: query)
     }
 
-    func startDistill(mid: Int, videoLimit: Int = 50) async throws -> DistillRun {
-        let response: DistillRunResponse = try await request(
-            path: "/v1/up/\(mid)/distill",
-            method: "POST",
-            body: StartDistillRequest(videoLimit: videoLimit)
-        )
-        return response.run
-    }
-
-    func distillStatus(id: String) async throws -> DistillRun {
-        let response: DistillRunResponse = try await get(path: "/v1/distill/\(id.escapingPathComponent)")
-        return response.run
-    }
-
-    func latestDistill(mid: Int) async throws -> DistillRun? {
-        let response: LatestDistillResponse = try await get(path: "/v1/up/\(mid)/distill/latest")
-        return response.run
-    }
-
-    @discardableResult
-    func cancelDistill(id: String) async throws -> OperationResponse {
-        try await request(path: "/v1/distill/\(id.escapingPathComponent)/cancel", method: "POST")
-    }
-
-    func distillCorpus(id: String) async throws -> DistillCorpus {
-        try await get(path: "/v1/distill/\(id.escapingPathComponent)/corpus")
-    }
-
-    @discardableResult
-    func deleteDistill(mid: Int) async throws -> OperationResponse {
-        try await request(path: "/v1/up/\(mid)/distill", method: "DELETE")
-    }
-
     /// The server sends a current status snapshot when a connection opens, but does not replay
     /// missed events. After reconnecting, fetch `job(id:)` to restore a complete current snapshot.
     func jobEvents(id: String) -> AsyncThrowingStream<JobEvent, Error> {
         mapServerSentEvents(path: "/v1/jobs/\(id.escapingPathComponent)/stream", transform: Self.jobEvent)
-    }
-
-    /// The first event is a full run snapshot; later status events are deltas. There is no event
-    /// replay, so callers must fetch `distillStatus(id:)` after reconnecting to fill any gaps.
-    func distillEvents(id: String) -> AsyncThrowingStream<DistillEvent, Error> {
-        mapServerSentEvents(path: "/v1/distill/\(id.escapingPathComponent)/events", transform: Self.distillEvent)
     }
 
     private func get<Response: Decodable>(path: String, query: [URLQueryItem] = []) async throws -> Response {
@@ -524,15 +424,6 @@ struct APIClient: BiriServicing, SourceServicing, JobMutationServicing, LibraryL
         }
     }
 
-    private static func distillEvent(from event: ServerSentEvent) throws -> DistillEvent {
-        guard event.name == "status" else { throw APIError.decoding }
-        let probe = try decode(DistillSnapshotProbe.self, from: event.data)
-        if probe.id != nil {
-            return .snapshot(try decode(DistillRun.self, from: event.data))
-        }
-        return .status(try decode(DistillStatusUpdate.self, from: event.data))
-    }
-
     private static func sseValue(for field: String, in line: String) -> String? {
         let prefix = "\(field):"
         guard line.hasPrefix(prefix) else { return nil }
@@ -589,41 +480,8 @@ private struct JobOptionsRequest: Encodable {
     let emailEnabled: Bool?
 }
 
-private struct BulkDeleteExecuteRequest: Encodable {
-    let previewToken: String
-}
-
-private struct SoftDeleteDocumentRequest: Encodable {
-    let reason: String?
-}
-
-private struct PurgeDocumentRequest: Encodable {
-    let confirm: Bool
-    let confirmTitle: String
-}
-
-private struct LifecycleDocumentResponse: Decodable {
-    let document: LifecycleDocument
-}
-
-private struct StartDistillRequest: Encodable {
-    let videoLimit: Int
-}
-
-private struct DistillRunResponse: Decodable {
-    let run: DistillRun
-}
-
-private struct LatestDistillResponse: Decodable {
-    let run: DistillRun?
-}
-
 private struct SummaryChunk: Decodable {
     let text: String
-}
-
-private struct DistillSnapshotProbe: Decodable {
-    let id: String?
 }
 
 private struct ServerSentEvent {

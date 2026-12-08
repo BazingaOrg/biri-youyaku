@@ -11,7 +11,7 @@ struct ReaderView: View {
     @State private var showingDirectory = false
     @State private var showCopied = false
     @State private var confirmRegenerate = false
-    @State private var confirmTrash = false
+    @State private var confirmDelete = false
     @State private var selectedHeadingID: Int?
     @State private var upDestination: UPDestination?
     @State private var regeneratedJobID: String?
@@ -28,7 +28,7 @@ struct ReaderView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { toolbarContent }
             .safeAreaInset(edge: .top) {
-                if viewModel.content != nil && !viewModel.didMoveToTrash {
+                if viewModel.content != nil && !viewModel.didDelete {
                     Picker("阅读内容", selection: $viewModel.selectedTab) {
                         Text("笔记").tag(ReaderTab.notes)
                         Text("字幕").tag(ReaderTab.subtitles)
@@ -39,7 +39,7 @@ struct ReaderView: View {
                 }
             }
             .safeAreaInset(edge: .bottom) {
-                if !viewModel.searchQuery.isEmpty, viewModel.content != nil, !viewModel.didMoveToTrash {
+                if !viewModel.searchQuery.isEmpty, viewModel.content != nil, !viewModel.didDelete {
                     matchBar
                 }
             }
@@ -62,11 +62,11 @@ struct ReaderView: View {
             } message: {
                 Text("会使用已有字幕创建一个新任务，当前笔记和任务记录都会保留。")
             }
-            .confirmationDialog("移到回收站？", isPresented: $confirmTrash, titleVisibility: .visible) {
-                Button("移到回收站", role: .destructive) { Task { await setTrashed(true) } }
+            .confirmationDialog("删除这篇笔记？", isPresented: $confirmDelete, titleVisibility: .visible) {
+                Button("删除笔记", role: .destructive) { Task { await deleteDocument() } }
                 Button("取消", role: .cancel) {}
             } message: {
-                Text("笔记会从资料库移除，之后可在回收站恢复。")
+                Text("删除后将同时移除对应的任务记录和总结文件，无法恢复。")
             }
             .overlay(alignment: .bottom) {
                 if let toastText {
@@ -84,17 +84,11 @@ struct ReaderView: View {
 
     @ViewBuilder
     private var contentView: some View {
-        if viewModel.didMoveToTrash {
+        if viewModel.didDelete {
             ContentUnavailableView {
-                Label("已移到回收站", systemImage: "trash")
+                Label("笔记已删除", systemImage: "trash")
             } description: {
-                if let message = viewModel.actionErrorMessage {
-                    Text(message)
-                }
-            } actions: {
-                Button("恢复笔记") { Task { await setTrashed(false) } }
-                    .buttonStyle(.borderedProminent)
-                    .disabled(viewModel.isUpdatingTrash)
+                Text("这篇笔记和对应的任务记录已移除。")
             }
         } else if viewModel.isLoading && viewModel.content == nil {
             ProgressView("正在加载笔记…")
@@ -297,7 +291,7 @@ struct ReaderView: View {
                 } label: {
                     Label("复制当前内容", systemImage: "doc.on.doc")
                 }
-                .disabled(viewModel.content == nil || viewModel.didMoveToTrash)
+                .disabled(viewModel.content == nil || viewModel.didDelete)
 
                 if let url = viewModel.sourceURL() {
                     Button {
@@ -315,11 +309,11 @@ struct ReaderView: View {
                 .disabled(!viewModel.canRegenerate)
 
                 Button(role: .destructive) {
-                    confirmTrash = true
+                    confirmDelete = true
                 } label: {
-                    Label("移到回收站", systemImage: "trash")
+                    Label("删除笔记", systemImage: "trash")
                 }
-                .disabled(!viewModel.canSoftDelete)
+                .disabled(!viewModel.canDelete)
             } label: {
                 Image(systemName: "ellipsis.circle")
             }
@@ -402,11 +396,11 @@ struct ReaderView: View {
         await viewModel.regenerate(using: service)
     }
 
-    private func setTrashed(_ trashed: Bool) async {
+    private func deleteDocument() async {
         guard let service = try? appModel.makeService() else {
             viewModel.actionErrorMessage = APIError.notConfigured.localizedDescription
             return
         }
-        await viewModel.setTrashed(trashed, using: service)
+        await viewModel.deleteDocument(using: service)
     }
 }

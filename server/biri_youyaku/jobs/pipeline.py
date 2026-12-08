@@ -86,7 +86,6 @@ async def summarize(
         on_chunk=on_chunk,
         on_usage=on_usage,
         on_segment=on_segment,
-        usage_job_id=job.id,
     )
     summary_path = summary_storage.save(job.id, summary_md)
     repo.set_summary_path(job.id, summary_path)

@@ -43,21 +43,6 @@ struct UPCatalogView: View {
     private var authorSection: some View {
         Section {
             authorHeader
-            NavigationLink {
-                DistillView(mid: viewModel.mid, author: viewModel.author)
-            } label: {
-                Label {
-                    HStack {
-                        Text("蒸馏语料")
-                        Spacer()
-                        Text("实验功能")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-                } icon: {
-                    Image(systemName: "square.stack.3d.up")
-                }
-            }
         }
         .listRowSeparator(.hidden)
     }

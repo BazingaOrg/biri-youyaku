@@ -125,18 +125,6 @@ struct CreateJobView: View {
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
-                } else if let trashed = resolution.trashed {
-                    Text(trashed.title)
-                        .font(.headline)
-                    if let daysLeft = trashed.daysLeft {
-                        Text("笔记在回收站中，还可恢复 \(daysLeft) 天")
-                            .font(.caption)
-                            .foregroundStyle(.orange)
-                    } else {
-                        Text("笔记在回收站中，可以恢复")
-                            .font(.caption)
-                            .foregroundStyle(.orange)
-                    }
                 } else if resolution.activeJobId != nil {
                     Text("这个链接已有进行中的任务")
                         .font(.headline)
@@ -159,7 +147,7 @@ struct CreateJobView: View {
 
     @ViewBuilder
     private func resolutionActions(_ resolution: SourceResolution) -> some View {
-        if resolution.existing == nil, resolution.trashed == nil, resolution.activeJobId == nil {
+        if resolution.existing == nil, resolution.activeJobId == nil {
             emailToggle
             actionButton("生成笔记", systemImage: "sparkles", prominent: true) {
                 await create(dedupe: true)
@@ -176,15 +164,6 @@ struct CreateJobView: View {
                 emailToggle
                 actionButton("仍要重新生成", systemImage: "arrow.clockwise", prominent: false) {
                     await create(dedupe: false)
-                }
-            }
-        } else if resolution.trashed != nil {
-            actionButton("恢复并阅读", systemImage: "arrow.uturn.backward", prominent: true) {
-                await restore()
-            }
-            if resolution.activeJobId != nil {
-                actionButton("查看进行中的任务", systemImage: "clock.fill", prominent: false) {
-                    viewModel.openActiveJob()
                 }
             }
         } else {
@@ -261,13 +240,5 @@ struct CreateJobView: View {
             return
         }
         await viewModel.create(using: service, dedupe: dedupe)
-    }
-
-    private func restore() async {
-        guard let service = try? appModel.makeService() else {
-            viewModel.errorMessage = APIError.notConfigured.localizedDescription
-            return
-        }
-        await viewModel.restoreTrashed(using: service)
     }
 }

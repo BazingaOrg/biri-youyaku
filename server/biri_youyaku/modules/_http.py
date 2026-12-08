@@ -19,6 +19,13 @@ logger = logging.getLogger(__name__)
 _BILI_TIMEOUT = 15.0
 _EMAIL_TIMEOUT = 30.0
 
+# 统一使用桌面 Chrome UA：B 站风控对自定义爬虫 UA（如 Biri-Youyaku/0.1）非常敏感，
+# 且 spi / nav / space 共享同一个 cookie jar，必须保持一致的浏览器指纹。
+BILI_BROWSER_UA = (
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
+)
+
 _bili_client: httpx.AsyncClient | None = None
 _email_client: httpx.AsyncClient | None = None
 _openai_clients: dict[tuple[str, str, float, int], AsyncOpenAI] = {}
@@ -26,8 +33,9 @@ _openai_clients: dict[tuple[str, str, float, int], AsyncOpenAI] = {}
 
 def _bili_headers(extra: dict[str, str] | None = None) -> dict[str, str]:
     headers = {
-        "User-Agent": "Mozilla/5.0 Biri-Youyaku/0.1",
+        "User-Agent": BILI_BROWSER_UA,
         "Referer": "https://www.bilibili.com",
+        "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8",
     }
     if extra:
         headers.update(extra)

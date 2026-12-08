@@ -61,7 +61,6 @@ async def resolve_source(request: Request, url: str = Query(max_length=2048)) ->
         "source_part": part,
         "canonical_url": media.url,
         "existing": existing,
-        "trashed": None,
         "active_job_id": active.id
         if active is not None
         and active.status not in {JobStatus.COMPLETED, JobStatus.FAILED, JobStatus.CANCELED}

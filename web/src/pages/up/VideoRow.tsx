@@ -13,6 +13,11 @@ export function VideoRow({
   jobId,
   readId,
   busy,
+  queued = false,
+  selectionMode = false,
+  selected = false,
+  selectable = true,
+  onToggleSelect,
   onSummarize,
   catalogContext,
   onRead,
@@ -23,6 +28,11 @@ export function VideoRow({
   readId: string | null
   jobId: string | null
   busy: boolean
+  queued?: boolean
+  selectionMode?: boolean
+  selected?: boolean
+  selectable?: boolean
+  onToggleSelect?: (shiftKey: boolean) => void
   onSummarize: () => void
   catalogContext: Record<string, string>
   onRead: () => void
@@ -35,8 +45,40 @@ export function VideoRow({
   return (
     <li
       style={{animationDelay: `${Math.min(index, 6) * 40}ms`}}
-      className="grid grid-cols-[7.5rem_minmax(0,1fr)_auto] items-center gap-3 rounded-2xl bg-lift/55 p-2 transition-[background-color] hover:bg-brandSoft/30"
+      className={`grid items-center gap-3 rounded-2xl p-2 transition-[background-color] ${
+        selectionMode
+          ? 'grid-cols-[auto_7.5rem_minmax(0,1fr)_auto]'
+          : 'grid-cols-[7.5rem_minmax(0,1fr)_auto]'
+      } ${
+        selected
+          ? 'bg-brandSoft/55 ring-1 ring-brand/30'
+          : 'bg-lift/55 hover:bg-brandSoft/30'
+      }`}
     >
+      {selectionMode ? (
+        <label
+          className={`grid min-h-10 min-w-8 place-items-center ${
+            selectable ? 'cursor-pointer' : 'cursor-not-allowed opacity-35'
+          }`}
+          onClick={(event) => {
+            if (!selectable || !onToggleSelect) return
+            event.preventDefault()
+            onToggleSelect(event.shiftKey)
+          }}
+        >
+          <input
+            type="checkbox"
+            className="size-4 accent-brand"
+            checked={selected}
+            disabled={!selectable}
+            onChange={() => {
+              // 由外层 label onClick 统一处理，以获取 shiftKey 连选状态
+            }}
+            aria-label={selectable ? `选择 ${video.title}` : `${video.title} 不可选`}
+          />
+        </label>
+      ) : null}
+
       <div className="relative aspect-video overflow-hidden rounded-xl bg-panel">
         {video.cover && (
           <img
@@ -85,12 +127,16 @@ export function VideoRow({
             <RotateCw size={13} className="animate-spin" />
             进行中
           </Link>
+        ) : queued ? (
+          <span className="rounded-xl bg-brandSoft px-2.5 py-1 text-xs font-medium text-brand">
+            排队中
+          </span>
         ) : (
           <Button
             size="sm"
             variant="primary"
             onClick={onSummarize}
-            disabled={busy}
+            disabled={busy || selectionMode}
             title={failed ? '上次未完成，重新总结' : undefined}
           >
             {busy ? <RotateCw size={13} className="animate-spin" /> : null}

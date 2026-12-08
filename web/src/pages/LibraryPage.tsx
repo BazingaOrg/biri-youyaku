@@ -242,7 +242,6 @@ function LibraryRow({
   ctx: Record<string, string>
 }) {
   const href = libraryItemHref(item, ctx)
-  const missing = item.legacy_reason === 'summary_file_missing'
   return (
     <li className="grid grid-cols-1 gap-1 border-b border-line py-3.5 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-start sm:gap-x-4">
       <div className="grid min-w-0 gap-1">
@@ -263,11 +262,6 @@ function LibraryRow({
               #{tag}
             </Link>
           ))}
-          {item.legacy || missing ? (
-            <span className="rounded-md bg-lift px-1.5 py-0.5 text-[11px] text-muted">
-              {missing ? '笔记文件已丢失，可重新生成' : '旧版 · 仅支持标题搜索'}
-            </span>
-          ) : null}
         </p>
       </div>
       <span className="hidden text-right text-xs tabular-nums text-muted/80 sm:block sm:pt-1">

@@ -232,7 +232,6 @@ function ResultGroup({
   if (group.match.author) meta.push('UP 主')
   if (group.match.bvid) meta.push('BV 号')
   if (group.match.tags.length) meta.push('标签')
-  const missing = group.legacy_reason === 'summary_file_missing'
 
   return (
     <article className="border-b border-line py-4">
@@ -256,11 +255,6 @@ function ResultGroup({
         <span>{formatDuration(group.duration ?? undefined)}</span>
         <span>{formatSavedDay(group.saved_at)}</span>
         {meta.length ? <span className="text-brand">{meta.join('、')}匹配</span> : null}
-        {group.legacy || missing ? (
-          <span className="rounded-md bg-lift px-1.5 py-0.5 text-[11px]">
-            {missing ? '笔记文件已丢失，可重新生成' : '旧版 · 仅支持标题搜索'}
-          </span>
-        ) : null}
       </p>
       {shown.length > 0 ? (
         <ul className="mt-2.5 grid gap-0.5">
