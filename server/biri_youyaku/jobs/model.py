@@ -3,7 +3,7 @@ from enum import StrEnum
 from typing import Any
 
 from biri_youyaku.config import Settings
-from biri_youyaku.sources.model import MediaMeta
+from biri_youyaku.sources.model import Chapter, MediaMeta
 
 
 class JobStatus(StrEnum):
@@ -135,6 +135,31 @@ class Job:
     tags: list[str] | None = None
 
 
+def _chapters_from_job(raw: list[dict[str, Any]] | None) -> list[Chapter] | None:
+    if not raw:
+        return None
+    chapters: list[Chapter] = []
+    for item in raw:
+        if not isinstance(item, dict):
+            continue
+        title = str(item.get("title") or "").strip()
+        if not title:
+            continue
+        try:
+            start = float(item.get("start", 0.0))
+        except (TypeError, ValueError):
+            continue
+        end_raw = item.get("end")
+        end: float | None = None
+        if end_raw is not None:
+            try:
+                end = float(end_raw)
+            except (TypeError, ValueError):
+                end = None
+        chapters.append(Chapter(start=start, end=end, title=title))
+    return chapters or None
+
+
 def video_meta_from_job(job: "Job") -> MediaMeta:
     return MediaMeta(
         url=job.url,
@@ -143,6 +168,7 @@ def video_meta_from_job(job: "Job") -> MediaMeta:
         title=job.title or job.bvid or job.id,
         author=job.author or "",
         duration=job.duration or 0,
+        chapters=_chapters_from_job(job.chapters),
         provider=job.source_provider,
         source_id=job.source_id,
         source_part=job.source_part,

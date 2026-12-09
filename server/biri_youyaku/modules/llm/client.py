@@ -1,6 +1,7 @@
 import asyncio
 import json
 import logging
+import re
 from collections.abc import Awaitable, Callable
 
 from openai import AsyncOpenAI
@@ -15,15 +16,19 @@ from biri_youyaku.config import (
 )
 from biri_youyaku.jobs.model import JobOptions
 from biri_youyaku.modules._http import openai_client
-from biri_youyaku.sources.model import MediaMeta as VideoMeta
+from biri_youyaku.sources.model import Chapter, MediaMeta as VideoMeta
 from biri_youyaku.modules.transcript import TranscriptItem
 from biri_youyaku.modules.asr.formatter import format_timestamp, transcript_to_text
 from biri_youyaku.modules.llm.prompts import (
-    SUMMARY_MARKDOWN_PROMPT,
-    SUMMARY_MERGE_MARKDOWN_PROMPT,
-    SUMMARY_MERGE_PROMPT,
-    SUMMARY_PROMPT,
+    SEGMENT_SYSTEM_PROMPT,
+    SEGMENT_USER_PROMPT,
+    SUMMARY_MARKDOWN_SYSTEM_PROMPT,
+    SUMMARY_MERGE_MARKDOWN_SYSTEM_PROMPT,
+    SUMMARY_MERGE_SYSTEM_PROMPT,
+    SUMMARY_MERGE_USER_PROMPT,
     SUMMARY_REPAIR_PROMPT,
+    SUMMARY_SYSTEM_PROMPT,
+    SUMMARY_USER_PROMPT,
 )
 from biri_youyaku.modules.llm.segmenter import should_chunk, split_transcript
 
@@ -56,6 +61,63 @@ def subtitle_source_label(subtitle_source: str | None) -> str:
     return "未知"
 
 
+_PLACEHOLDER_RE = re.compile(
+    r"\{\{(language|title|author|url|transcript|subtitles|segment|subtitle_source|metadata|segment_info)\}\}"
+)
+_MAX_PROMPT_CHAPTERS = 40
+
+
+def _format_chapters_for_prompt(
+    chapters: list[Chapter] | None,
+    *,
+    window: tuple[float, float] | None = None,
+) -> list[str]:
+    if not chapters:
+        return []
+    selected: list[Chapter] = []
+    for ch in chapters:
+        title = (ch.title or "").strip()
+        if not title:
+            continue
+        if window is not None:
+            win_start, win_end = window
+            ch_end = ch.end if ch.end is not None else float("inf")
+            if ch.start > win_end or ch_end < win_start:
+                continue
+        selected.append(ch)
+        if len(selected) >= _MAX_PROMPT_CHAPTERS:
+            break
+    return [f"  - [{format_timestamp(ch.start)}] {ch.title.strip()}" for ch in selected]
+
+
+def _build_metadata_block(
+    *,
+    title: str,
+    author: str,
+    subtitle_source: str,
+    chapters: list[Chapter] | None = None,
+    chapter_window: tuple[float, float] | None = None,
+) -> str:
+    lines = ["# 输入信息", f"- 视频标题：{title}"]
+    if author and author.strip():
+        lines.append(f"- 作者：{author.strip()}")
+    lines.append(f"- 字幕来源：{subtitle_source}")
+    chapter_lines = _format_chapters_for_prompt(chapters, window=chapter_window)
+    if chapter_lines:
+        lines.append("- 参考章节（仅作结构参考，实际内容与时间以字幕为准）：")
+        lines.extend(chapter_lines)
+    return "\n".join(lines)
+
+
+def _build_messages(*, system_prompt: str | None, user_prompt: str) -> list[dict[str, str]]:
+    if system_prompt:
+        return [
+            {"role": "system", "content": system_prompt},
+            {"role": "user", "content": user_prompt},
+        ]
+    return [{"role": "user", "content": user_prompt}]
+
+
 def render_prompt(
     template: str,
     *,
@@ -65,17 +127,23 @@ def render_prompt(
     url: str,
     transcript: str,
     subtitle_source: str = "未知",
+    metadata: str = "",
+    segment_info: str = "",
 ) -> str:
-    return (
-        template.replace("{{language}}", language)
-        .replace("{{title}}", title)
-        .replace("{{author}}", author)
-        .replace("{{url}}", url)
-        .replace("{{transcript}}", transcript)
-        .replace("{{subtitles}}", transcript)
-        .replace("{{segment}}", transcript)
-        .replace("{{subtitle_source}}", subtitle_source)
-    )
+    # 单次正则替换：避免 title 等字段恰好包含 {{transcript}} 时发生二次展开。
+    replacements = {
+        "language": language,
+        "title": title,
+        "author": author,
+        "url": url,
+        "transcript": transcript,
+        "subtitles": transcript,
+        "segment": transcript,
+        "subtitle_source": subtitle_source,
+        "metadata": metadata,
+        "segment_info": segment_info,
+    }
+    return _PLACEHOLDER_RE.sub(lambda m: replacements[m.group(1)], template)
 
 
 def _extract_summary_json(content: str) -> str:
@@ -296,12 +364,13 @@ async def _complete_json_summary(
     *,
     model: str,
     prompt: str,
+    system_prompt: str | None = None,
     on_usage: TokenUsageCallback | None = None,
 ) -> str:
     content = await _complete(
         client,
         model=model,
-        messages=[{"role": "user", "content": prompt}],
+        messages=_build_messages(system_prompt=system_prompt, user_prompt=prompt),
         temperature=resolve_temperature(),
         on_usage=on_usage,
     )
@@ -318,6 +387,7 @@ async def _summarize_segment_markdown(
     *,
     model: str,
     prompt: str,
+    system_prompt: str | None = None,
     on_usage: TokenUsageCallback | None,
 ) -> str:
     """段级总结直接出 markdown，不再走 JSON wrap → 省一轮 JSON repair。
@@ -327,7 +397,7 @@ async def _summarize_segment_markdown(
     return await _complete(
         client,
         model=model,
-        messages=[{"role": "user", "content": prompt}],
+        messages=_build_messages(system_prompt=system_prompt, user_prompt=prompt),
         temperature=resolve_temperature(),
         on_usage=on_usage,
     )
@@ -350,6 +420,7 @@ async def _summarize_chunked(
     concurrency = max(1, int(LLM_SEGMENT_CONCURRENCY))
     semaphore = asyncio.Semaphore(concurrency)
     done_count = 0
+    source_label = subtitle_source_label(subtitle_source)
 
     if on_segment is not None:
         await on_segment(0, total)
@@ -361,22 +432,51 @@ async def _summarize_chunked(
         end = format_timestamp(segment[-1].end)
         return f"{start}–{end}"
 
+    segment_system_prompt = render_prompt(
+        SEGMENT_SYSTEM_PROMPT,
+        language=language,
+        title=meta.title,
+        author=meta.author,
+        url=meta.url,
+        transcript="",
+        subtitle_source=source_label,
+    )
+
     async def _one_segment(index: int, segment: list[TranscriptItem]) -> tuple[int, str]:
         nonlocal done_count
         abs_range = _segment_abs_range(segment)
-        title_suffix = f"分段 {index}" if not abs_range else f"分段 {index}，{abs_range}"
+        position_hint = f"分段 {index}/{total}"
+        if index == total:
+            position_hint += "（最后一段）"
+        segment_info = f"{position_hint}，{abs_range}" if abs_range else position_hint
+        chapter_window = (
+            (float(segment[0].start), float(segment[-1].end)) if segment else None
+        )
+        metadata_block = _build_metadata_block(
+            title=meta.title,
+            author=meta.author,
+            subtitle_source=source_label,
+            chapters=meta.chapters,
+            chapter_window=chapter_window,
+        )
         prompt = render_prompt(
-            SUMMARY_MARKDOWN_PROMPT,
+            SEGMENT_USER_PROMPT,
             language=language,
-            title=f"{meta.title}（{title_suffix}）",
+            title=meta.title,
             author=meta.author,
             url=meta.url,
             transcript=transcript_to_text(segment),
-            subtitle_source=subtitle_source_label(subtitle_source),
+            subtitle_source=source_label,
+            metadata=metadata_block,
+            segment_info=segment_info,
         )
         async with semaphore:
             text = await _summarize_segment_markdown(
-                client, model=model, prompt=prompt, on_usage=on_usage
+                client,
+                model=model,
+                prompt=prompt,
+                system_prompt=segment_system_prompt,
+                on_usage=on_usage,
             )
         # 单线程 asyncio：done_count 自增在两个 await 之间是原子的
         done_count += 1
@@ -412,29 +512,53 @@ async def _summarize_chunked(
     segment_summaries = []
     for idx, text in pairs:
         abs_range = _segment_abs_range(segments[idx - 1])
-        header = f"### 分段 {idx}" if not abs_range else f"### 分段 {idx}（{abs_range}）"
+        header = (
+            f"### 分段 {idx}/{total}"
+            if not abs_range
+            else f"### 分段 {idx}/{total}（{abs_range}）"
+        )
         segment_summaries.append(f"{header}\n{text}")
 
+    merge_metadata = _build_metadata_block(
+        title=meta.title,
+        author=meta.author,
+        subtitle_source=source_label,
+        chapters=meta.chapters,
+    )
+    merge_system_prompt = render_prompt(
+        SUMMARY_MERGE_MARKDOWN_SYSTEM_PROMPT if on_chunk is not None else SUMMARY_MERGE_SYSTEM_PROMPT,
+        language=language,
+        title=meta.title,
+        author=meta.author,
+        url=meta.url,
+        transcript="",
+        subtitle_source=source_label,
+    )
     merge_prompt = render_prompt(
-        SUMMARY_MERGE_MARKDOWN_PROMPT if on_chunk is not None else SUMMARY_MERGE_PROMPT,
+        SUMMARY_MERGE_USER_PROMPT,
         language=language,
         title=meta.title,
         author=meta.author,
         url=meta.url,
         transcript="\n\n".join(segment_summaries),
-        subtitle_source=subtitle_source_label(subtitle_source),
+        subtitle_source=source_label,
+        metadata=merge_metadata,
     )
     if on_chunk is not None:
         return await _complete_stream(
             client,
             model=model,
-            messages=[{"role": "user", "content": merge_prompt}],
+            messages=_build_messages(system_prompt=merge_system_prompt, user_prompt=merge_prompt),
             temperature=resolve_temperature(),
             on_chunk=on_chunk,
             on_usage=on_usage,
         )
     return await _complete_json_summary(
-        client, model=model, prompt=merge_prompt, on_usage=on_usage
+        client,
+        model=model,
+        prompt=merge_prompt,
+        system_prompt=merge_system_prompt,
+        on_usage=on_usage,
     )
 
 
@@ -507,25 +631,46 @@ async def summarize(
             on_segment=on_segment,
         )
 
+    source_label = subtitle_source_label(subtitle_source)
+    metadata_block = _build_metadata_block(
+        title=meta.title,
+        author=meta.author,
+        subtitle_source=source_label,
+        chapters=meta.chapters,
+    )
+    system_prompt = render_prompt(
+        SUMMARY_MARKDOWN_SYSTEM_PROMPT if on_chunk is not None else SUMMARY_SYSTEM_PROMPT,
+        language=language,
+        title=meta.title,
+        author=meta.author,
+        url=meta.url,
+        transcript="",
+        subtitle_source=source_label,
+    )
     prompt = render_prompt(
-        SUMMARY_MARKDOWN_PROMPT if on_chunk is not None else SUMMARY_PROMPT,
+        SUMMARY_USER_PROMPT,
         language=language,
         title=meta.title,
         author=meta.author,
         url=meta.url,
         transcript=transcript,
-        subtitle_source=subtitle_source_label(subtitle_source),
+        subtitle_source=source_label,
+        metadata=metadata_block,
     )
     if on_chunk is not None:
         return await _complete_stream(
             client,
             model=model,
-            messages=[{"role": "user", "content": prompt}],
+            messages=_build_messages(system_prompt=system_prompt, user_prompt=prompt),
             temperature=resolve_temperature(),
             on_chunk=on_chunk,
             on_usage=on_usage,
         )
 
     return await _complete_json_summary(
-        client, model=model, prompt=prompt, on_usage=on_usage
+        client,
+        model=model,
+        prompt=prompt,
+        system_prompt=system_prompt,
+        on_usage=on_usage,
     )

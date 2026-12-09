@@ -30,6 +30,19 @@ def test_render_prompt_replaces_supported_placeholders():
     )
 
 
+def test_render_prompt_does_not_reexpand_placeholder_inside_values():
+    rendered = client.render_prompt(
+        "Title: {{title}}\nBody: {{transcript}}",
+        language="中文",
+        title="How to use {{transcript}} safely",
+        author="Author",
+        url="https://example.com",
+        transcript="ACTUAL_SUBTITLE",
+    )
+
+    assert rendered == "Title: How to use {{transcript}} safely\nBody: ACTUAL_SUBTITLE"
+
+
 @pytest.mark.parametrize(
     ("subtitle_source", "expected"),
     [
@@ -95,16 +108,20 @@ def test_usage_to_dict_normalizes_openai_usage():
 
 @pytest.mark.asyncio
 async def test_summarize_chunked_summarizes_segments_then_merges(monkeypatch):
-    """段级总结改 markdown 直出 + 并行（_summarize_segment_markdown），合并阶段仍走
-    JSON wrap（_complete_json_summary）。两路 stub 都拦。"""
+    """段级总结走专用分段 system prompt + markdown 直出，合并阶段走 merge system prompt +
+    JSON wrap（非流式）。"""
     calls = []
 
-    async def fake_segment_markdown(fake_client, *, model, prompt, on_usage=None, usage_context=None):
-        calls.append(prompt)
+    async def fake_segment_markdown(
+        fake_client, *, model, prompt, system_prompt=None, on_usage=None, usage_context=None
+    ):
+        calls.append((system_prompt, prompt))
         return f"segment-{len(calls)}"
 
-    async def fake_complete_json_summary(fake_client, *, model, prompt, on_usage=None, usage_context=None):
-        calls.append(prompt)
+    async def fake_complete_json_summary(
+        fake_client, *, model, prompt, system_prompt=None, on_usage=None, usage_context=None
+    ):
+        calls.append((system_prompt, prompt))
         return "merged"
 
     monkeypatch.setattr(client.settings, "llm_api_key", "key")
@@ -116,8 +133,8 @@ async def test_summarize_chunked_summarizes_segments_then_merges(monkeypatch):
 
     result = await client.summarize(
         [
-            client.TranscriptItem(start=0, end=1, text="aaaa"),
-            client.TranscriptItem(start=1, end=2, text="bbbb"),
+            client.TranscriptItem(start=0, end=60, text="aaaa"),
+            client.TranscriptItem(start=61, end=120, text="bbbb"),
         ],
         client.VideoMeta(
             url="https://example.com",
@@ -125,17 +142,35 @@ async def test_summarize_chunked_summarizes_segments_then_merges(monkeypatch):
             cid=1,
             title="Title",
             author="Author",
-            duration=10,
+            duration=120,
+            chapters=[
+                client.Chapter(start=0, end=50, title="Intro"),
+                client.Chapter(start=70, end=120, title="Deep Dive"),
+            ],
         ),
         client.JobOptions(),
     )
 
     assert result == "merged"
     assert len(calls) == 3
-    assert "分段 1" in calls[0]
-    assert "分段 2" in calls[1]
-    assert "segment-1" in calls[2]
-    assert "segment-2" in calls[2]
+    seg1_sys, seg1_user = calls[0]
+    seg2_sys, seg2_user = calls[1]
+    merge_sys, merge_user = calls[2]
+    assert seg1_sys == seg2_sys
+    assert "分段笔记整理员" in seg1_sys
+    assert "不要写首行 `> ` 定位" in seg1_sys
+    assert "分段 1/2" in seg1_user
+    assert "Intro" in seg1_user
+    assert "Deep Dive" not in seg1_user
+    assert "<transcript>" in seg1_user
+    assert "分段 2/2（最后一段）" in seg2_user
+    assert "Deep Dive" in seg2_user
+    assert "Intro" not in seg2_user
+    assert "保留分段笔记中标注的作者或不同发言人的鲜明观点" in merge_sys
+    assert "segment-1" in merge_user
+    assert "segment-2" in merge_user
+    assert "<segment_notes>" in merge_user
+    assert "Intro" in merge_user and "Deep Dive" in merge_user
 
 
 @pytest.mark.asyncio
@@ -143,8 +178,10 @@ async def test_summarize_chunked_cancels_sibling_segments_on_failure(monkeypatch
     started_sibling = asyncio.Event()
     canceled_sibling = asyncio.Event()
 
-    async def fake_segment_markdown(fake_client, *, model, prompt, on_usage=None, usage_context=None):
-        if "分段 1" in prompt:
+    async def fake_segment_markdown(
+        fake_client, *, model, prompt, system_prompt=None, on_usage=None, usage_context=None
+    ):
+        if "分段 1/2" in prompt:
             await started_sibling.wait()
             raise RuntimeError("segment failed")
         started_sibling.set()
@@ -180,6 +217,74 @@ async def test_summarize_chunked_cancels_sibling_segments_on_failure(monkeypatch
         )
 
     assert canceled_sibling.is_set()
+
+
+@pytest.mark.asyncio
+async def test_summarize_single_pass_uses_system_and_user_messages_with_metadata(monkeypatch):
+    captured = {}
+
+    async def fake_stream(fake_client, *, model, messages, temperature, on_chunk, on_usage=None):
+        captured["messages"] = messages
+        return "> 一句话定位\n\n## 00:00 开场\n内容"
+
+    monkeypatch.setattr(client.settings, "llm_api_key", "key")
+    monkeypatch.setattr(client, "_complete_stream", fake_stream)
+
+    async def on_chunk(_text: str) -> None:
+        return None
+
+    result = await client.summarize(
+        [client.TranscriptItem(start=0, end=5, text="hello world")],
+        client.VideoMeta(
+            url="https://example.com",
+            bvid="BV123",
+            cid=1,
+            title="Test Video",
+            author="Tester",
+            duration=60,
+            chapters=[client.Chapter(start=0, end=60, title="Opening")],
+        ),
+        client.JobOptions(),
+        subtitle_source="platform",
+        on_chunk=on_chunk,
+    )
+
+    assert result.startswith("> ")
+    messages = captured["messages"]
+    assert [m["role"] for m in messages] == ["system", "user"]
+    assert "中文（原文）" in messages[0]["content"]
+    assert "全文最末尾" in messages[0]["content"]
+    assert "视频标题：Test Video" in messages[1]["content"]
+    assert "作者：Tester" in messages[1]["content"]
+    assert "字幕来源：官方字幕" in messages[1]["content"]
+    assert "[00:00] Opening" in messages[1]["content"]
+    assert "<transcript>\n[00:00]\nhello world\n</transcript>" in messages[1]["content"]
+
+
+def test_video_meta_from_job_preserves_chapters():
+    from biri_youyaku.jobs.model import Job, JobStatus, video_meta_from_job
+
+    job = Job(
+        id="job-1",
+        url="https://www.bilibili.com/video/BV1xx",
+        status=JobStatus.TRANSCRIPT_READY,
+        options=client.JobOptions(),
+        created_at=1,
+        updated_at=1,
+        title="Demo",
+        author="UP",
+        duration=300,
+        chapters=[
+            {"start": 0, "end": 120, "title": "Part 1"},
+            {"start": 120, "end": None, "title": "Part 2"},
+            {"start": 0, "end": 10, "title": "   "},
+        ],
+    )
+    meta = video_meta_from_job(job)
+    assert meta.chapters == [
+        client.Chapter(start=0.0, end=120.0, title="Part 1"),
+        client.Chapter(start=120.0, end=None, title="Part 2"),
+    ]
 
 
 @pytest.mark.asyncio
