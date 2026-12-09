@@ -5,7 +5,7 @@ from urllib.parse import urlparse
 
 import httpx
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 
 from biri_youyaku.auth import require_token
 from biri_youyaku.config import settings
@@ -24,7 +24,8 @@ _upload_lock = asyncio.Lock()
 
 
 @router.get("/sources/capabilities")
-async def get_capabilities() -> dict:
+def get_capabilities(response: Response) -> dict:
+    response.headers["Cache-Control"] = "private, max-age=60"
     return capabilities()
 
 

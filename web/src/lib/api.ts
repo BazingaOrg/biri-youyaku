@@ -183,8 +183,27 @@ async function getErrorMessage(response: Response): Promise<string> {
   return text
 }
 
+const STATIC_META_CACHE_TTL_MS = 60_000
+let configDefaultsCache: {value: {ok: true; defaults: ConfigDefaults}; savedAt: number} | null = null
+let configDefaultsInFlight: Promise<{ok: true; defaults: ConfigDefaults}> | null = null
+let sourceCapabilitiesCache: {value: SourceCapabilities; savedAt: number} | null = null
+let sourceCapabilitiesInFlight: Promise<SourceCapabilities> | null = null
+
 export function getConfigDefaults() {
-  return request<{ok: true; defaults: ConfigDefaults}>('/v1/config/defaults')
+  if (configDefaultsCache && Date.now() - configDefaultsCache.savedAt < STATIC_META_CACHE_TTL_MS) {
+    return Promise.resolve(configDefaultsCache.value)
+  }
+  if (configDefaultsInFlight) return configDefaultsInFlight
+  const pending = request<{ok: true; defaults: ConfigDefaults}>('/v1/config/defaults')
+    .then((value) => {
+      configDefaultsCache = {value, savedAt: Date.now()}
+      return value
+    })
+    .finally(() => {
+      if (configDefaultsInFlight === pending) configDefaultsInFlight = null
+    })
+  configDefaultsInFlight = pending
+  return pending
 }
 
 export interface RuntimeConfig {
@@ -223,7 +242,20 @@ export function resolveSource(url: string, init?: RequestInit) {
 }
 
 export function getSourceCapabilities(init?: RequestInit) {
-  return request<SourceCapabilities>('/v1/sources/capabilities', init)
+  if (sourceCapabilitiesCache && Date.now() - sourceCapabilitiesCache.savedAt < STATIC_META_CACHE_TTL_MS) {
+    return Promise.resolve(sourceCapabilitiesCache.value)
+  }
+  if (!init?.signal && sourceCapabilitiesInFlight) return sourceCapabilitiesInFlight
+  const pending = request<SourceCapabilities>('/v1/sources/capabilities', init)
+    .then((value) => {
+      sourceCapabilitiesCache = {value, savedAt: Date.now()}
+      return value
+    })
+    .finally(() => {
+      if (sourceCapabilitiesInFlight === pending) sourceCapabilitiesInFlight = null
+    })
+  if (!init?.signal) sourceCapabilitiesInFlight = pending
+  return pending
 }
 
 export function createJob(url: string, options: JobOptionOverrides, params: {dedupe?: boolean} = {}) {

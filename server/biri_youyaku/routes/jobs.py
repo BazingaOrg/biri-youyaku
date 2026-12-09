@@ -303,7 +303,8 @@ async def list_jobs(
         "author": author.strip() or None if author is not None else None,
         "tag": tag.strip() or None if tag is not None else None,
     }
-    try:
+
+    def _query_and_serialize() -> dict:
         jobs = repo.list_jobs(
             limit=limit,
             offset=offset,
@@ -313,21 +314,24 @@ async def list_jobs(
             status=status,
             **filters,
         )
+        if active_only or len(jobs) != limit:
+            next_cursor = None
+        elif history_order:
+            next_cursor = repo.encode_history_cursor(jobs[-1], terminal_only=True)
+        else:
+            # Keep the original list endpoint contract for existing clients.
+            next_cursor = jobs[-1].created_at
+        read_ids = repo.readable_job_ids(jobs)
+        return {
+            "ok": True,
+            "jobs": [serialize_job(job, lite=True, read_id=read_ids.get(job.id)) for job in jobs],
+            "next_cursor": next_cursor,
+        }
+
+    try:
+        return await asyncio.to_thread(_query_and_serialize)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail="历史游标无效") from exc
-    if active_only or len(jobs) != limit:
-        next_cursor = None
-    elif history_order:
-        next_cursor = repo.encode_history_cursor(jobs[-1], terminal_only=True)
-    else:
-        # Keep the original list endpoint contract for existing clients.
-        next_cursor = jobs[-1].created_at
-    read_ids = repo.readable_job_ids(jobs)
-    return {
-        "ok": True,
-        "jobs": [serialize_job(job, lite=True, read_id=read_ids.get(job.id)) for job in jobs],
-        "next_cursor": next_cursor,
-    }
 
 
 @router.post("/jobs/batches")
@@ -358,7 +362,7 @@ async def create_batch(request: Request, payload: CreateBatchPayload) -> dict:
 
 
 @router.get("/jobs/batches")
-async def list_batches(mid: int | None = Query(default=None)) -> dict:
+def list_batches(mid: int | None = Query(default=None)) -> dict:
     return {"ok": True, "batches": batch_manager.list_batches(mid=mid)}
 
 
@@ -388,22 +392,35 @@ async def cancel_batch(batch_id: str) -> dict:
 
 @router.get("/jobs/{job_id}")
 async def get_job(job_id: str, lite: bool = Query(default=False)) -> dict:
-    job = repo.get_job(job_id)
-    if job is None:
+    def _load() -> dict | None:
+        job = repo.get_job(job_id)
+        if job is None:
+            return None
+        return {
+            "ok": True,
+            "job": serialize_job(job, lite=lite, read_id=repo.readable_job_ids([job]).get(job.id)),
+        }
+
+    payload = await asyncio.to_thread(_load)
+    if payload is None:
         raise HTTPException(status_code=404, detail="Job not found")
-    return {"ok": True, "job": serialize_job(job, lite=lite, read_id=repo.readable_job_ids([job]).get(job.id))}
+    return payload
 
 
 @router.get("/jobs/{job_id}/stream")
 async def stream_job(job_id: str):
-    if repo.get_job(job_id) is None:
+    if await asyncio.to_thread(repo.get_job, job_id) is None:
         raise HTTPException(status_code=404, detail="Job not found")
 
-    def _snapshot_payload(job: Job) -> str:
-        return json.dumps(
+    def _load_snapshot() -> tuple[Job | None, str | None]:
+        job = repo.get_job(job_id)
+        if job is None:
+            return None, None
+        summary = repo.read_summary(job) if job.summary_path else None
+        payload = json.dumps(
             {
                 "status": job.status.value,
-                "summary": repo.read_summary(job),
+                "summary": summary,
                 "stage": job.error_stage,
                 "message": job.error_message,
                 "error_code": job.error_code,
@@ -411,6 +428,7 @@ async def stream_job(job_id: str):
             },
             ensure_ascii=False,
         )
+        return job, payload
 
     async def generator():
         # 关键时序：必须先 subscribe，再读 snapshot。
@@ -418,12 +436,12 @@ async def stream_job(job_id: str):
         # 但在 subscribe 之前任务已经完成、事件也已经 publish 了——订阅者收不到
         # 任何后续事件，前端会永远停在中间态。
         async with event_bus.subscribe(job_id) as subscriber:
-            job = repo.get_job(job_id)
-            if job is None:
+            job, snapshot_payload = await asyncio.to_thread(_load_snapshot)
+            if job is None or snapshot_payload is None:
                 # 极端情况：从外层 get_job 到这里之间任务被删了。直接结束流。
                 logger.info("stream_job: job %s vanished after handler entry", job_id)
                 return
-            yield {"event": "status", "data": _snapshot_payload(job)}
+            yield {"event": "status", "data": snapshot_payload}
             # snapshot 已是终态：发完直接结束，不进 while loop 浪费连接。
             if job.status in TERMINAL_JOB_STATUSES:
                 return

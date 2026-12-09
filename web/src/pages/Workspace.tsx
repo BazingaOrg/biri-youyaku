@@ -52,10 +52,11 @@ export function Workspace({jobId}: WorkspaceProps) {
     }
   }, [])
 
-  // 拉一次后端默认值；retry/resume 时把 llm_model + llm_base_url 作为 overrides
-  // 传过去，避免历史 job 里残留的旧供应商快照继续使用过期配置。
+  // 按需拉取后端默认值：仅在任务失败/取消、可能触发 retry 时拉取，避免每次进 Workspace 多发请求。
   const [defaults, setDefaults] = useState<ConfigDefaults | null>(null)
+  const needsDefaults = job?.status === 'FAILED' || job?.status === 'CANCELED'
   useEffect(() => {
+    if (!needsDefaults || defaults) return
     let cancelled = false
     void getConfigDefaults()
       .then((res) => {
@@ -67,7 +68,7 @@ export function Workspace({jobId}: WorkspaceProps) {
     return () => {
       cancelled = true
     }
-  }, [])
+  }, [defaults, needsDefaults])
   const currentLlmOverrides = useCallback((): JobOptionOverrides => {
     if (!defaults) return {}
     return {llm_model: defaults.llm_model, llm_base_url: defaults.llm_base_url}

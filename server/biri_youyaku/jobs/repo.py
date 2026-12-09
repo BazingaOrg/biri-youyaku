@@ -830,8 +830,8 @@ def find_completed_readable_by_source(
         return None
     with connect() as connection:
         rows = connection.execute(
-            """
-            SELECT *
+            f"""
+            SELECT {_LITE_COLUMNS}
             FROM jobs
             WHERE source_provider = ?
               AND source_id = ?
@@ -843,7 +843,7 @@ def find_completed_readable_by_source(
             (provider, source_id, source_part, JobStatus.COMPLETED.value),
         ).fetchall()
     for row in rows:
-        job = _row_to_job(row)
+        job = _row_to_job(row, lite=True)
         if summary_file_exists(job):
             return job
     return None
@@ -864,8 +864,8 @@ def find_reusable_source(
         return None
     with connect() as connection:
         rows = connection.execute(
-            """
-            SELECT *
+            f"""
+            SELECT {_LITE_COLUMNS}
             FROM jobs
             WHERE source_provider = ?
               AND source_id = ?
@@ -884,7 +884,7 @@ def find_reusable_source(
                 JobStatus.COMPLETED.value,
             ),
         ).fetchall()
-    candidates = [_row_to_job(row) for row in rows]
+    candidates = [_row_to_job(row, lite=True) for row in rows]
     readable = readable_job_ids(candidates)
     for job in candidates:
         if job.status != JobStatus.COMPLETED:

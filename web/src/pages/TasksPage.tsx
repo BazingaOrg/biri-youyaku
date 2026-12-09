@@ -103,6 +103,13 @@ export function TasksPage() {
     }
   }, [loadFirstPage])
 
+  const hasActiveBatchRef = useRef(false)
+  useEffect(() => {
+    hasActiveBatchRef.current = batches.some(
+      (batch) => batch.status === 'RUNNING' || batch.status === 'PAUSED',
+    )
+  }, [batches])
+
   useEffect(() => {
     jobsRef.current = jobs
   }, [jobs])
@@ -119,11 +126,32 @@ export function TasksPage() {
     try {
       const response = await listJobs({active_only: true}, {signal: controller.signal})
       if (controller.signal.aborted || generation !== loadGenerationRef.current) return
-      void listJobBatches({}, {signal: controller.signal})
-        .then((res) => {
-          if (!controller.signal.aborted) setBatches(res.batches)
-        })
-        .catch(() => {})
+      if (hasActiveBatchRef.current) {
+        void listJobBatches({}, {signal: controller.signal})
+          .then((res) => {
+            if (controller.signal.aborted) return
+            setBatches((current) => {
+              const next = res.batches
+              if (
+                current.length === next.length &&
+                current.every(
+                  (b, i) =>
+                    b.id === next[i].id &&
+                    b.status === next[i].status &&
+                    b.updated_at === next[i].updated_at &&
+                    b.completed_count === next[i].completed_count &&
+                    b.failed_count === next[i].failed_count &&
+                    b.queued_count === next[i].queued_count &&
+                    b.current_bvid === next[i].current_bvid,
+                )
+              ) {
+                return current
+              }
+              return next
+            })
+          })
+          .catch(() => {})
+      }
       const activeIds = new Set(response.jobs.map((job) => job.id))
       const terminalSnapshots = await Promise.allSettled(
         previousActiveIds
@@ -140,10 +168,26 @@ export function TasksPage() {
       const snapshotsById = new Map(snapshots.map((job) => [job.id, job]))
       setJobs((current) => {
         const knownIds = new Set(current.map((job) => job.id))
-        return [
-          ...current.map((job) => snapshotsById.get(job.id) ?? job),
-          ...response.jobs.filter((job) => !knownIds.has(job.id)),
-        ]
+        const added = response.jobs.filter((job) => !knownIds.has(job.id))
+        let changed = added.length > 0
+        const updated = current.map((job) => {
+          const next = snapshotsById.get(job.id)
+          if (!next) return job
+          if (
+            next.status === job.status &&
+            next.updated_at === job.updated_at &&
+            next.title === job.title &&
+            next.error_code === job.error_code &&
+            next.error_message === job.error_message &&
+            next.queued === job.queued &&
+            next.read_id === job.read_id
+          ) {
+            return job
+          }
+          changed = true
+          return next
+        })
+        return changed ? [...updated, ...added] : current
       })
     } catch {
       return
@@ -247,19 +291,34 @@ export function TasksPage() {
     const targets = selectedJobs
     if (targets.length === 0 || deleting) return
     setDeleting(true)
-    const outcomes = await Promise.all(
-      targets.map(async (job) => {
-        try {
-          await deleteJob(job.id)
-          return {id: job.id, ok: true as const}
-        } catch (err) {
-          if (err instanceof ApiError && err.status === 404) return {id: job.id, ok: true as const}
-          return {id: job.id, ok: false as const, message: err instanceof Error ? err.message : '请重试'}
+    const outcomes: Array<{id: string; ok: boolean; message?: string}> = []
+    let cursor = 0
+    const workerCount = Math.min(4, targets.length)
+    await Promise.all(
+      Array.from({length: workerCount}, async () => {
+        while (cursor < targets.length) {
+          const job = targets[cursor]
+          cursor += 1
+          try {
+            await deleteJob(job.id)
+            outcomes.push({id: job.id, ok: true})
+          } catch (err) {
+            if (err instanceof ApiError && err.status === 404) {
+              outcomes.push({id: job.id, ok: true})
+            } else {
+              outcomes.push({
+                id: job.id,
+                ok: false,
+                message: err instanceof Error ? err.message : '请重试',
+              })
+            }
+          }
         }
       }),
     )
+    const targetIds = new Set(targets.map((item) => item.id))
     const failed = new Set(outcomes.filter((item) => !item.ok).map((item) => item.id))
-    setJobs((current) => current.filter((job) => !targets.some((item) => item.id === job.id) || failed.has(job.id)))
+    setJobs((current) => current.filter((job) => !targetIds.has(job.id) || failed.has(job.id)))
     setSelected(failed)
     setDeleting(false)
     setConfirmOpen(false)

@@ -1,3 +1,4 @@
+from functools import lru_cache
 from importlib.util import find_spec
 import shutil
 
@@ -5,11 +6,17 @@ from biri_youyaku.config import settings
 from biri_youyaku.sources.uploads import ALLOWED_SUFFIXES
 
 
+@lru_cache(maxsize=32)
 def _installed(module: str) -> bool:
     try:
         return find_spec(module) is not None
     except (ImportError, ValueError, ModuleNotFoundError):
         return False
+
+
+@lru_cache(maxsize=8)
+def _has_binary(name: str) -> bool:
+    return shutil.which(name) is not None
 
 
 def capabilities() -> dict:
@@ -28,8 +35,8 @@ def capabilities() -> dict:
     return {
         "providers": ["bilibili", "youtube", "upload"],
         "upload": {"max_bytes": settings.upload_max_bytes, "extensions": sorted(ALLOWED_SUFFIXES)},
-        "ffmpeg": shutil.which("ffmpeg") is not None,
-        "ffprobe": shutil.which("ffprobe") is not None,
+        "ffmpeg": _has_binary("ffmpeg"),
+        "ffprobe": _has_binary("ffprobe"),
         "asr": {
             "installed": any(_installed(m) for m in modules.get(model, ("funasr",))),
             "model": settings.asr_model,
