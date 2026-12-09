@@ -3,6 +3,7 @@ import ReactMarkdown from 'react-markdown'
 import type {Element, Root} from 'hast'
 import type {PluggableList} from 'unified'
 import {rehypeSearchHighlight} from '../lib/rehypeSearchHighlight'
+import {splitStreamingMarkdownBlocks} from '../lib/markdownBlocks'
 
 function textContent(node: Element): string {
   let out = ''
@@ -43,12 +44,18 @@ export interface MarkdownContentProps {
   markdown: string
   query?: string
   injectHeadingIds?: boolean
+  streaming?: boolean
 }
+
+const MemoMarkdownBlock = memo(function MemoMarkdownBlock({content}: {content: string}) {
+  return <ReactMarkdown>{content}</ReactMarkdown>
+})
 
 export const MarkdownContent = memo(function MarkdownContent({
   markdown,
   query = '',
   injectHeadingIds = false,
+  streaming = false,
 }: MarkdownContentProps) {
   const rehypePlugins = useMemo<PluggableList>(() => {
     const plugins: PluggableList = []
@@ -56,6 +63,21 @@ export const MarkdownContent = memo(function MarkdownContent({
     if (query) plugins.push([rehypeSearchHighlight, {query}])
     return plugins
   }, [injectHeadingIds, query])
+
+  const streamingBlocks = useMemo(
+    () => (streaming && !query && !injectHeadingIds ? splitStreamingMarkdownBlocks(markdown) : null),
+    [injectHeadingIds, markdown, query, streaming],
+  )
+
+  if (streamingBlocks) {
+    return (
+      <>
+        {streamingBlocks.map((block, index) => (
+          <MemoMarkdownBlock key={index} content={block} />
+        ))}
+      </>
+    )
+  }
 
   return <ReactMarkdown rehypePlugins={rehypePlugins}>{markdown}</ReactMarkdown>
 })

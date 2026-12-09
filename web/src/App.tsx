@@ -3,7 +3,6 @@ import {Redirect, Route, Switch, useSearch} from 'wouter'
 import {AppShell} from './components/AppShell'
 import {BrowseOmni} from './components/BrowseOmni'
 import {ErrorBoundary} from './components/ErrorBoundary'
-import {Workspace} from './pages/Workspace'
 import {ToastProvider} from './components/ToastProvider'
 import {TaskAlertsProvider} from './components/TaskAlertsProvider'
 import {Skeleton} from './components/Skeleton'
@@ -12,6 +11,7 @@ import {PageLoading} from './components/Spinner'
 const LibraryPage = lazy(() => import('./pages/LibraryPage').then((m) => ({default: m.LibraryPage})))
 const SearchPage = lazy(() => import('./pages/SearchPage').then((m) => ({default: m.SearchPage})))
 const DocumentPage = lazy(() => import('./pages/DocumentPage').then((m) => ({default: m.DocumentPage})))
+const Workspace = lazy(() => import('./pages/Workspace').then((m) => ({default: m.Workspace})))
 const TasksPage = lazy(() => import('./pages/TasksPage').then((m) => ({default: m.TasksPage})))
 const UpPage = lazy(() => import('./pages/UpPage').then((m) => ({default: m.UpPage})))
 
@@ -48,7 +48,11 @@ export default function App() {
                 )}
               </Route>
               <Route path="/jobs/:jobId">
-                {(params) => <Workspace jobId={params.jobId} />}
+                {(params) => (
+                  <Suspense fallback={<PageLoading label="加载任务…" />}>
+                    <Workspace jobId={params.jobId} />
+                  </Suspense>
+                )}
               </Route>
               <Route path="/tasks">
                 <Suspense fallback={<Skeleton count={6} />}>

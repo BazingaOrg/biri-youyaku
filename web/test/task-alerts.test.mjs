@@ -4,6 +4,7 @@ import test from 'node:test'
 import {
   ACTIVE_TASK_ALERT_REFRESH_MS,
   IDLE_TASK_ALERT_REFRESH_MS,
+  areTaskAlertListsEqual,
   createTaskAlertsRefresher,
   taskAlertRefreshDelay,
 } from '../src/lib/taskAlerts.ts'
@@ -37,6 +38,10 @@ test('task alerts coalesce concurrent refreshes and publish one filtered snapsho
   const duplicate = refresher.refresh()
   assert.equal(duplicate, first)
   assert.equal(calls.length, 2)
+  assert.deepEqual(calls, [
+    {active_only: true, limit: 20},
+    {status: 'FAILED', limit: 30},
+  ])
 
   active.resolve({jobs: [{id: 'running', status: 'SUMMARIZING'}]})
   terminal.resolve({jobs: [
@@ -159,4 +164,12 @@ test('activity refreshes are throttled and polling slows while idle', async () =
   assert.equal(refresher.shouldRefreshOnActivity(), true)
   assert.equal(taskAlertRefreshDelay(true), ACTIVE_TASK_ALERT_REFRESH_MS)
   assert.equal(taskAlertRefreshDelay(false), IDLE_TASK_ALERT_REFRESH_MS)
+})
+
+test('areTaskAlertListsEqual detects unchanged snapshots and status/timestamp updates', () => {
+  const base = [{id: 'j1', status: 'SUMMARIZING', updated_at: 100, title: 'A'}]
+  assert.equal(areTaskAlertListsEqual(base, [{id: 'j1', status: 'SUMMARIZING', updated_at: 100, title: 'A'}]), true)
+  assert.equal(areTaskAlertListsEqual(base, [{id: 'j1', status: 'SUMMARIZING', updated_at: 200, title: 'A'}]), false)
+  assert.equal(areTaskAlertListsEqual(base, [{id: 'j1', status: 'FAILED', updated_at: 100, title: 'A'}]), false)
+  assert.equal(areTaskAlertListsEqual(base, []), false)
 })

@@ -47,13 +47,17 @@ export function StepCarousel({steps, currentIndex, followKey}: StepCarouselProps
     lastCurrentRef.current = safeCurrent
   }, [safeCurrent, manualLock])
 
-  // 流式内容增长时，把当前步骤的滚动盒贴到底部——但仅当用户没主动往上翻（pinned）。
+  const currentNaturalHeight = Boolean(steps[safeCurrent]?.naturalHeight)
+
+  // 流式内容增长时，把当前步骤的滚动盒贴到底部——但仅当用户没主动往上翻（pinned），
+  // 且当前步骤不是 naturalHeight（外层 window 滚动时无需触碰内部盒子的 scrollHeight）。
   useEffect(() => {
+    if (currentNaturalHeight) return
     const box = boxRefs.current[safeCurrent]
     if (box && pinnedRef.current) {
       box.scrollTop = box.scrollHeight
     }
-  }, [followKey, safeCurrent])
+  }, [currentNaturalHeight, followKey, safeCurrent])
 
   const go = (next: number) => {
     const clamped = Math.max(0, Math.min(steps.length - 1, next))
@@ -102,7 +106,7 @@ export function StepCarousel({steps, currentIndex, followKey}: StepCarouselProps
                       step.naturalHeight ? 'min-h-[clamp(220px,40vh,360px)]' : 'h-[clamp(220px,40vh,360px)] overflow-y-auto'
                     }`}
                   >
-                    {step.render()}
+                    {Math.abs(idx - displayIndex) <= 1 ? step.render() : null}
                   </div>
                 </div>
               </div>

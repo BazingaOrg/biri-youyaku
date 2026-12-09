@@ -168,7 +168,7 @@ function renderSubtitle(job: Job) {
 
 function renderSummary(job: Job) {
   if (job.summary) {
-    return <LazyMarkdown markdown={job.summary} />
+    return <LazyMarkdown markdown={job.summary} streaming={job.status === 'SUMMARIZING'} />
   }
   if (job.status === 'SUMMARIZING') {
     if (job.queued) return <p>排队中…（等总结槽位）</p>

@@ -1,21 +1,35 @@
+import {lazy, Suspense, useEffect, useRef, useState} from 'react'
 import {useLocation, useSearch} from 'wouter'
 import {useOmniComposer} from '../hooks/useOmniComposer'
 import {OmniBar} from './OmniBar'
-import {ImportPanel} from './ImportPanel'
 import {useToast} from './ToastProvider'
 import {useRefreshTaskAlerts} from '../hooks/useTaskAlerts'
 import {FileUp, X} from 'lucide-react'
-import {useEffect, useRef, useState} from 'react'
 import {Button} from './Button'
 import {docHref} from '../lib/docNav'
 import {createdNoteId, creationMessage} from '../lib/jobCreation'
 
+const ImportPanel = lazy(() => import('./ImportPanel').then((m) => ({default: m.ImportPanel})))
+
 export function BrowseOmni() {
   const [pathname, navigate] = useLocation()
+  const searching = pathname === '/search'
+  if (pathname !== '/' && !searching) return null
+  return <BrowseOmniContent pathname={pathname} searching={searching} navigate={navigate} />
+}
+
+function BrowseOmniContent({
+  pathname,
+  searching,
+  navigate,
+}: {
+  pathname: string
+  searching: boolean
+  navigate: (to: string) => void
+}) {
   const toast = useToast()
   const refreshTaskAlerts = useRefreshTaskAlerts()
   const params = new URLSearchParams(useSearch())
-  const searching = pathname === '/search'
   const omni = useOmniComposer(searching ? params.get('q') ?? '' : params.get('paste') ?? '')
   const [importOpen, setImportOpen] = useState(false)
   const [importBusy, setImportBusy] = useState(false)
@@ -39,7 +53,6 @@ export function BrowseOmni() {
     return () => window.removeEventListener('keydown', onKey)
   }, [importBusy, importOpen])
 
-  if (pathname !== '/' && !searching) return null
   return (
     <div className="mx-auto w-full max-w-5xl">
       <OmniBar
@@ -74,19 +87,21 @@ export function BrowseOmni() {
       />
       {pathname === '/' && importOpen ? (
         <div id="file-import-panel" className="relative mt-3 animate-fade-in-up">
-          <ImportPanel onBusyChange={setImportBusy} onAccepted={(response) => {
-            const jobId = response.job_id
-            const readId = createdNoteId(response)
-            setImportBusy(false)
-            setImportOpen(false)
-            toast.success(creationMessage(response), undefined, {dedupeKey: jobId})
-            if (readId) {
-              navigate(docHref(readId, {from: 'task'}))
-              return
-            }
-            void refreshTaskAlerts()
-            navigate(`/jobs/${jobId}`)
-          }} />
+          <Suspense fallback={<div className="h-36 animate-pulse rounded-2xl border border-line/70 bg-panel/70" />}>
+            <ImportPanel onBusyChange={setImportBusy} onAccepted={(response) => {
+              const jobId = response.job_id
+              const readId = createdNoteId(response)
+              setImportBusy(false)
+              setImportOpen(false)
+              toast.success(creationMessage(response), undefined, {dedupeKey: jobId})
+              if (readId) {
+                navigate(docHref(readId, {from: 'task'}))
+                return
+              }
+              void refreshTaskAlerts()
+              navigate(`/jobs/${jobId}`)
+            }} />
+          </Suspense>
           <button type="button" aria-label="收起导入文件" disabled={importBusy} onClick={closeImport} className="absolute right-2 top-2 grid h-10 w-10 place-items-center rounded-[10px] text-muted hover:bg-lift hover:text-ink disabled:cursor-not-allowed disabled:opacity-40"><X size={16} /></button>
         </div>
       ) : null}

@@ -51,6 +51,7 @@ function placeBubble(tip: HTMLElement, caret: HTMLElement, x: number, y: number)
 }
 
 function isClamped(el: HTMLElement) {
+  if (el.scrollHeight - el.clientHeight > 1) return true
   const full = el.cloneNode(true)
   if (!(full instanceof HTMLElement)) return false
   full.style.position = 'absolute'
@@ -85,17 +86,11 @@ export function ClampText({
   const caretRef = useRef<HTMLSpanElement>(null)
   const pointRef = useRef<{x: number; y: number} | null>(null)
   const frameRef = useRef<number | null>(null)
-  const [overflow, setOverflow] = useState(false)
+  const clampedRef = useRef<boolean | null>(null)
   const [open, setOpen] = useState(false)
 
-  useLayoutEffect(() => {
-    const el = boxRef.current?.firstElementChild
-    if (!(el instanceof HTMLElement)) return
-    const measure = () => setOverflow(isClamped(el))
-    measure()
-    const observer = new ResizeObserver(measure)
-    observer.observe(el)
-    return () => observer.disconnect()
+  useEffect(() => {
+    clampedRef.current = null
   }, [text, className, href])
 
   useLayoutEffect(() => {
@@ -119,8 +114,17 @@ export function ClampText({
     }
   }, [open])
 
-  const track = (x: number, y: number) => {
-    if (!overflow) return
+  const ensureClamped = () => {
+    if (clampedRef.current !== null) return clampedRef.current
+    const el = boxRef.current?.firstElementChild
+    const measured = el instanceof HTMLElement ? isClamped(el) : false
+    clampedRef.current = measured
+    return measured
+  }
+
+  const track = (x: number, y: number, allowMeasure: boolean) => {
+    const clamped = allowMeasure ? ensureClamped() : clampedRef.current === true
+    if (!clamped) return
     pointRef.current = {x, y}
     if (!open) {
       setOpen(true)
@@ -135,13 +139,21 @@ export function ClampText({
       if (point && tip && caret) placeBubble(tip, caret, point.x, point.y)
     })
   }
-  const followMouse = (event: ReactMouseEvent) => track(event.clientX, event.clientY)
+  const enterMouse = (event: ReactMouseEvent) => {
+    clampedRef.current = null
+    track(event.clientX, event.clientY, true)
+  }
+  const followMouse = (event: ReactMouseEvent) => track(event.clientX, event.clientY, false)
   const followFocus = () => {
+    clampedRef.current = null
     const el = boxRef.current?.getBoundingClientRect()
     if (!el) return
-    track(el.left + Math.min(el.width / 2, 48), el.bottom)
+    track(el.left + Math.min(el.width / 2, 48), el.bottom, true)
   }
-  const hide = () => setOpen(false)
+  const hide = () => {
+    clampedRef.current = null
+    setOpen(false)
+  }
 
   const clamped = `min-w-0 line-clamp-1 break-words ${className}`
   let body: ReactNode
@@ -165,7 +177,7 @@ export function ClampText({
     <div
       ref={boxRef}
       className="min-w-0"
-      onMouseEnter={followMouse}
+      onMouseEnter={enterMouse}
       onMouseMove={followMouse}
       onMouseLeave={hide}
       onFocus={followFocus}

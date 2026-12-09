@@ -39,4 +39,5 @@ test('tooltip pointer tracking is frame-bounded and cleaned up', async () => {
   assert.match(clamp, /window\.requestAnimationFrame\(\(\) =>/)
   assert.match(clamp, /placeBubble\(tip, caret, point\.x, point\.y\)/)
   assert.match(clamp, /window\.cancelAnimationFrame\(frameRef\.current\)/)
+  assert.doesNotMatch(clamp, /new ResizeObserver/)
 })

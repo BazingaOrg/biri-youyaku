@@ -1,4 +1,4 @@
-import {playbackUrl} from './sourceUrl'
+import {createPlaybackUrlBuilder, playbackUrl} from './sourceUrl'
 
 export type JobStatus =
   | 'PENDING'
@@ -227,6 +227,7 @@ export function getSourceCapabilities(init?: RequestInit) {
 }
 
 export function createJob(url: string, options: JobOptionOverrides, params: {dedupe?: boolean} = {}) {
+  invalidateLibraryListCache()
   return request<JobCreationResult>('/v1/jobs', {
     method: 'POST',
     body: JSON.stringify({url, options, dedupe: params.dedupe}),
@@ -286,6 +287,7 @@ export function uploadImport(
 }
 
 export function resummarizeJob(jobId: string, options: JobOptionOverrides) {
+  invalidateLibraryListCache()
   return request<{ok: true; job_id: string}>(`/v1/jobs/${jobId}/resummarize`, {
     method: 'POST',
     body: JSON.stringify({options}),
@@ -312,7 +314,7 @@ export interface HistoryFilters {
   tag?: string
 }
 
-export function listJobs(params: HistoryFilters & {limit?: number; offset?: number; cursor?: string | number | null; active_only?: boolean; terminal_only?: boolean} = {}, init?: RequestInit) {
+export function listJobs(params: HistoryFilters & {limit?: number; offset?: number; cursor?: string | number | null; active_only?: boolean; terminal_only?: boolean; status?: JobStatus} = {}, init?: RequestInit) {
   const search = new URLSearchParams()
   search.set('limit', String(params.limit ?? 50))
   if (params.offset) {
@@ -323,6 +325,7 @@ export function listJobs(params: HistoryFilters & {limit?: number; offset?: numb
   }
   if (params.active_only) search.set('active_only', 'true')
   if (params.terminal_only) search.set('terminal_only', 'true')
+  if (params.status) search.set('status', params.status)
   for (const key of ['query', 'author', 'tag'] as const) {
     if (params[key]) search.set(key, params[key]!)
   }
@@ -339,6 +342,7 @@ export function cancelJob(jobId: string) {
 
 export function deleteJob(jobId: string) {
   documentContentCache.delete(jobId)
+  invalidateLibraryListCache()
   return request<{ok: true}>(`/v1/jobs/${jobId}`, {method: 'DELETE'})
 }
 
@@ -809,6 +813,10 @@ function setDocumentCache(id: string, entry: {etag: string; body: LibraryDocumen
   documentContentCache.set(id, entry)
 }
 
+export function peekLibraryDocumentContent(id: string): LibraryDocumentContent | null {
+  return documentContentCache.get(id)?.body ?? null
+}
+
 export async function getLibraryDocumentContent(id: string, init?: RequestInit): Promise<LibraryDocumentContent> {
   const headers = new Headers(init?.headers)
   const token = getApiToken()
@@ -845,11 +853,56 @@ export async function getLibraryDocumentContent(id: string, init?: RequestInit):
   return body
 }
 
+const LIBRARY_LIST_CACHE_LIMIT = 12
+const LIBRARY_LIST_CACHE_TTL_MS = 60_000
+
+export interface LibraryListCacheEntry {
+  items: LibraryListItem[]
+  total: number | null
+  nextCursor: string | null
+  loadedPages: number
+  savedAt: number
+}
+
+const libraryListCache = new Map<string, LibraryListCacheEntry>()
+
+export function readLibraryListCache(key: string): LibraryListCacheEntry | null {
+  const entry = libraryListCache.get(key)
+  if (!entry) return null
+  if (Date.now() - entry.savedAt > LIBRARY_LIST_CACHE_TTL_MS) {
+    libraryListCache.delete(key)
+    return null
+  }
+  libraryListCache.delete(key)
+  libraryListCache.set(key, entry)
+  return entry
+}
+
+export function writeLibraryListCache(key: string, entry: Omit<LibraryListCacheEntry, 'savedAt'>) {
+  if (libraryListCache.has(key)) {
+    libraryListCache.delete(key)
+  } else if (libraryListCache.size >= LIBRARY_LIST_CACHE_LIMIT) {
+    const oldest = libraryListCache.keys().next().value
+    if (oldest !== undefined) libraryListCache.delete(oldest)
+  }
+  libraryListCache.set(key, {...entry, savedAt: Date.now()})
+}
+
+export function invalidateLibraryListCache() {
+  libraryListCache.clear()
+}
+
 export function deleteLibraryDocument(documentId: string) {
   documentContentCache.delete(documentId)
+  invalidateLibraryListCache()
   return request<{ok: true; id: string}>(`/v1/library/documents/${encodeURIComponent(documentId)}`, {
     method: 'DELETE',
   })
+}
+
+export function createBiliPlayUrlBuilder(sourceUrl?: string | null, bvid?: string | null) {
+  const base = sourceUrl || (bvid ? `https://www.bilibili.com/video/${bvid}` : null)
+  return createPlaybackUrlBuilder(base, undefined)
 }
 
 export function biliPlayUrl(sourceUrl?: string | null, bvid?: string | null, startSec?: number | null) {

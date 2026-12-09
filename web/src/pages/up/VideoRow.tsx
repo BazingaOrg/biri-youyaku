@@ -1,3 +1,4 @@
+import {memo} from 'react'
 import {Check, RotateCw} from 'lucide-react'
 import {Link} from 'wouter'
 import {Button, buttonClassName} from '../../components/Button'
@@ -7,7 +8,12 @@ import {formatDay, formatDuration} from '../../lib/format'
 import {isRunning} from '../../lib/jobStatus'
 import {docHref} from '../../lib/docNav'
 
-export function VideoRow({
+function thumbCoverUrl(cover: string): string {
+  if (!cover || cover.includes('@') || !cover.includes('hdslb.com/')) return cover
+  return `${cover}@320w_200h_1c.webp`
+}
+
+export const VideoRow = memo(function VideoRow({
   video,
   status,
   jobId,
@@ -32,8 +38,8 @@ export function VideoRow({
   selectionMode?: boolean
   selected?: boolean
   selectable?: boolean
-  onToggleSelect?: (shiftKey: boolean) => void
-  onSummarize: () => void
+  onToggleSelect?: (bvid: string, shiftKey: boolean) => void
+  onSummarize: (video: UpVideo) => void
   catalogContext: Record<string, string>
   onRead: () => void
   index?: number
@@ -63,7 +69,7 @@ export function VideoRow({
           onClick={(event) => {
             if (!selectable || !onToggleSelect) return
             event.preventDefault()
-            onToggleSelect(event.shiftKey)
+            onToggleSelect(video.bvid, event.shiftKey)
           }}
         >
           <input
@@ -82,13 +88,19 @@ export function VideoRow({
       <div className="relative aspect-video overflow-hidden rounded-xl bg-lift ring-1 ring-line/60">
         {video.cover && (
           <img
-            src={video.cover}
+            src={thumbCoverUrl(video.cover)}
             alt=""
             loading="lazy"
+            decoding="async"
             referrerPolicy="no-referrer"
             className="video-thumb h-full w-full object-cover transition-transform duration-300 ease-[cubic-bezier(0.23,1,0.32,1)]"
             onError={(e) => {
-              e.currentTarget.style.display = 'none'
+              const img = e.currentTarget
+              if (img.src !== video.cover) {
+                img.src = video.cover
+                return
+              }
+              img.style.display = 'none'
             }}
           />
         )}
@@ -135,7 +147,7 @@ export function VideoRow({
           <Button
             size="sm"
             variant="primary"
-            onClick={onSummarize}
+            onClick={() => onSummarize(video)}
             disabled={busy || selectionMode}
             title={failed ? '上次未完成，重新总结' : undefined}
           >
@@ -146,4 +158,4 @@ export function VideoRow({
       </div>
     </li>
   )
-}
+})

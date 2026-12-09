@@ -125,8 +125,8 @@ export function Workspace({jobId}: WorkspaceProps) {
 
   useTerminalToast(job, jobId)
 
-  // SSE 的 COMPLETED 可能还没有 document_id。标记刚完成的任务并拉一次详情；
-  // 等 document_id 到位后进入正式阅读页，直接打开历史任务时不自动跳转。
+  // 任务从运行态切到 COMPLETED 时自动进入正式阅读页；直接打开历史任务时不自动跳转。
+  // 后端 COMPLETED SSE 已携带 document_id，存在时无需再拉一次全量 /v1/jobs/:id。
   const previousJobStatusRef = useRef(jobStatus)
   const pendingReadJobRef = useRef<string | null>(null)
   useEffect(() => {
@@ -138,9 +138,11 @@ export function Workspace({jobId}: WorkspaceProps) {
     previousJobStatusRef.current = jobStatus
     if (jobStatus === 'COMPLETED' && previous && previous !== 'COMPLETED') {
       pendingReadJobRef.current = jobId
-      void refresh()
+      if (!job?.document_id) {
+        void refresh()
+      }
     }
-  }, [jobId, jobStatus, refresh])
+  }, [job?.document_id, jobId, jobStatus, refresh])
   useEffect(() => {
     if (jobStatus !== 'COMPLETED' || !job?.document_id) return
     if (pendingReadJobRef.current !== jobId) return

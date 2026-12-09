@@ -21,6 +21,8 @@ interface StatusPayload {
   queued?: boolean
   /** COMPLETED 时带的主题标签 */
   tags?: string[]
+  /** COMPLETED 时带的文档 ID，免去前端再拉一次全量 /v1/jobs/:id */
+  document_id?: string | null
 }
 
 interface UseJobStreamOptions {
@@ -110,6 +112,9 @@ export function useJobStream(
         }
         if (payload.tags !== undefined) {
           patch.tags = payload.tags
+        }
+        if (payload.document_id !== undefined) {
+          patch.document_id = payload.document_id
         }
         onPatch(patch)
         return

@@ -1,13 +1,14 @@
-import {useCallback, useEffect, useMemo, useRef, useState} from 'react'
+import {memo, useCallback, useEffect, useMemo, useRef, useState} from 'react'
 import {Link} from 'wouter'
 import {ChevronLeft, ChevronRight, Copy, ExternalLink, MoreHorizontal} from 'lucide-react'
 import {
   ApiError,
-  biliPlayUrl,
+  createBiliPlayUrlBuilder,
   createJob,
   deleteLibraryDocument,
   getJob,
   getLibraryDocumentContent,
+  peekLibraryDocumentContent,
   resummarizeJob,
   type Job,
   type LibraryDocumentContent,
@@ -21,7 +22,7 @@ import {useToast} from '../components/ToastProvider'
 import {BackButton} from '../components/BackButton'
 import {Button} from '../components/Button'
 import {ConfirmDialog} from '../components/ConfirmDialog'
-import {LazyMarkdown} from '../components/LazyMarkdown'
+import {LazyMarkdown, preloadMarkdown} from '../components/LazyMarkdown'
 import {Segmented} from '../components/Segmented'
 import {Rabbit} from '../components/Rabbit'
 import {PageLoading} from '../components/Spinner'
@@ -38,9 +39,9 @@ export function DocumentPage({id}: {id: string}) {
   const at = get('at')
   const from = get('from')
   const q = from === 'search' ? get('q') : ''
-  const [content, setContent] = useState<LibraryDocumentContent | null>(null)
+  const [content, setContent] = useState<LibraryDocumentContent | null>(() => peekLibraryDocumentContent(id))
   const [legacyJob, setLegacyJob] = useState<Job | null>(null)
-  const [loading, setLoading] = useState(true)
+  const [loading, setLoading] = useState(() => peekLibraryDocumentContent(id) == null)
   const [error, setError] = useState<string | null>(null)
   const [stale, setStale] = useState(false)
   const [menuOpen, setMenuOpen] = useState(false)
@@ -49,6 +50,7 @@ export function DocumentPage({id}: {id: string}) {
   const [busy, setBusy] = useState(false)
   const resume = useRef<{scrollY: number; findIndex: number} | undefined>(window.history.state?.readerPosition)
   const findIndexRef = useRef(0)
+  const findNodesRef = useRef<HTMLElement[]>([])
   const [findIndex, setFindIndex] = useState(0)
   const [findTotal, setFindTotal] = useState(0)
   const searchContentRef = useRef<HTMLDivElement>(null)
@@ -62,7 +64,16 @@ export function DocumentPage({id}: {id: string}) {
     const controller = new AbortController()
     loadAbort.current = controller
     const token = ++loadGeneration.current
-    setLoading(true)
+    // 与文档接口并行预加载 Markdown 渲染 chunk，消除串行等待瀑布。
+    void preloadMarkdown()
+    const cached = peekLibraryDocumentContent(id)
+    if (cached) {
+      setContent(cached)
+      setLegacyJob(null)
+      setLoading(false)
+    } else {
+      setLoading(true)
+    }
     setError(null)
     try {
       const body = await getLibraryDocumentContent(id, {signal: controller.signal})
@@ -168,10 +179,12 @@ export function DocumentPage({id}: {id: string}) {
 
   useEffect(() => {
     if (!q) {
+      findNodesRef.current = []
       setFindTotal(0)
       return
     }
     const nodes = [...(searchContentRef.current?.querySelectorAll<HTMLElement>('[data-find-hit]') ?? [])]
+    findNodesRef.current = nodes
     setFindTotal(nodes.length)
     const blocks = [...(searchContentRef.current?.querySelectorAll<HTMLElement>('[data-search-block]') ?? [])]
     const targetBlock = tab === 'subs'
@@ -195,15 +208,21 @@ export function DocumentPage({id}: {id: string}) {
   }, [loading])
 
   const jumpFind = (delta: number) => {
-    const nodes = [...(searchContentRef.current?.querySelectorAll<HTMLElement>('[data-find-hit]') ?? [])]
+    let nodes = findNodesRef.current
+    if (nodes.length === 0 || !nodes[0]?.isConnected) {
+      nodes = [...(searchContentRef.current?.querySelectorAll<HTMLElement>('[data-find-hit]') ?? [])]
+      findNodesRef.current = nodes
+    }
     if (nodes.length === 0) return
-    const next = (findIndexRef.current + delta + nodes.length) % nodes.length
+    const prev = findIndexRef.current
+    const next = (prev + delta + nodes.length) % nodes.length
     findIndexRef.current = next
     setFindIndex(next)
-    nodes.forEach((node, i) => {
-      node.dataset.current = String(i === next)
-    })
-    nodes[next]?.scrollIntoView({block: 'center'})
+    if (nodes[prev]) nodes[prev].dataset.current = 'false'
+    if (nodes[next]) {
+      nodes[next].dataset.current = 'true'
+      nodes[next].scrollIntoView({block: 'center'})
+    }
   }
 
   const copyCurrent = async () => {
@@ -473,65 +492,14 @@ export function DocumentPage({id}: {id: string}) {
                 <p className="py-10 text-center text-sm text-muted">没有笔记内容</p>
               )
             ) : cues.length > 0 ? (
-              <ul>
-                {cues.map((cue, index) => {
-                  const hit =
-                    String(index) === at ||
-                    ((cue as {index?: number}).index != null && String((cue as {index?: number}).index) === at)
-                  const secHit = at != null && at !== '' && Math.floor(cue.start) === Number(at)
-                  const href = biliPlayUrl(sourceUrl, bvid, cue.start)
-                  const parts = q ? splitSearchHighlights(cue.text, q, 'fts') : null
-                  const matches = Boolean(parts?.some((part) => part.highlighted))
-                  return (
-                    <li
-                      key={index}
-                      id={`cue-${index}`}
-                      data-sec={Math.floor(cue.start)}
-                      data-search-block=""
-                      className={`grid scroll-mt-52 grid-cols-[3.5rem_minmax(0,1fr)] gap-3 rounded-xl px-2.5 py-2 transition-colors hover:bg-panel/80 ${
-                        !q && (hit || secHit) ? 'bg-brandSoft/80' : ''
-                      }`}
-                    >
-                      {href ? (
-                        <a
-                          href={href}
-                          target="_blank"
-                          rel="noreferrer"
-                          title={`在${provider || '原页面'}播放 · ${formatClock(cue.start)}`}
-                          className="pt-0.5 text-[13px] tabular-nums text-brand hover:underline"
-                        >
-                          {formatClock(cue.start)}
-                        </a>
-                      ) : (
-                        <span className="pt-0.5 text-[13px] tabular-nums text-muted">{formatClock(cue.start)}</span>
-                      )}
-                      <span className="text-[15px] leading-7 break-words">
-                        {parts
-                          ? parts.map((part, partIndex) =>
-                              part.highlighted ? (
-                                <mark key={partIndex} className="search-highlight" data-find-hit="">
-                                  {part.text}
-                                </mark>
-                              ) : (
-                                <span key={partIndex}>{part.text}</span>
-                              ),
-                            )
-                          : cue.text}
-                        {href && (hit || secHit || matches) ? (
-                          <a
-                            href={href}
-                            target="_blank"
-                            rel="noreferrer"
-                            className="mt-1 block text-xs text-brand"
-                          >
-                            在 {sourceLabel(doc?.provider) || '原页面'} 播放 · {formatClock(cue.start)}
-                          </a>
-                        ) : null}
-                      </span>
-                    </li>
-                  )
-                })}
-              </ul>
+              <SubtitleCueList
+                cues={cues}
+                sourceUrl={sourceUrl}
+                bvid={bvid}
+                provider={provider}
+                q={q}
+                at={at}
+              />
             ) : (
               <div className="py-10 text-center">
                 <h3 className="font-semibold">这篇笔记没有保存字幕</h3>
@@ -587,3 +555,94 @@ export function DocumentPage({id}: {id: string}) {
     </div>
   )
 }
+
+const CUE_ITEM_STYLE = {
+  contentVisibility: 'auto',
+  containIntrinsicSize: 'auto 44px',
+} as const
+
+const SubtitleCueList = memo(function SubtitleCueList({
+  cues,
+  sourceUrl,
+  bvid,
+  provider,
+  q,
+  at,
+}: {
+  cues: LibraryDocumentContent['cues']
+  sourceUrl?: string | null
+  bvid?: string | null
+  provider: string | null
+  q: string
+  at: string
+}) {
+  // 播放 URL 构造器在循环外只解析一次，避免 3000 条字幕重复构造 URL 对象。
+  const buildPlayUrl = useMemo(() => createBiliPlayUrlBuilder(sourceUrl, bvid), [sourceUrl, bvid])
+  const playLabel = provider || '原页面'
+  const atSec = at ? Number(at) : Number.NaN
+
+  return (
+    <ul>
+      {cues.map((cue, index) => {
+        const startSec = Math.floor(cue.start)
+        const hit =
+          String(index) === at ||
+          ((cue as {index?: number}).index != null && String((cue as {index?: number}).index) === at)
+        const secHit = !Number.isNaN(atSec) && startSec === atSec
+        const href = buildPlayUrl ? buildPlayUrl(cue.start) : null
+        const clock = formatClock(cue.start)
+        const parts = q ? splitSearchHighlights(cue.text, q, 'fts') : null
+        const matches = Boolean(parts?.some((part) => part.highlighted))
+        return (
+          <li
+            key={index}
+            id={`cue-${index}`}
+            data-sec={startSec}
+            data-search-block=""
+            style={CUE_ITEM_STYLE}
+            className={`grid scroll-mt-52 grid-cols-[3.5rem_minmax(0,1fr)] gap-3 rounded-xl px-2.5 py-2 transition-colors hover:bg-panel/80 ${
+              !q && (hit || secHit) ? 'bg-brandSoft/80' : ''
+            }`}
+          >
+            {href ? (
+              <a
+                href={href}
+                target="_blank"
+                rel="noreferrer"
+                title={`在${playLabel}播放 · ${clock}`}
+                className="pt-0.5 text-[13px] tabular-nums text-brand hover:underline"
+              >
+                {clock}
+              </a>
+            ) : (
+              <span className="pt-0.5 text-[13px] tabular-nums text-muted">{clock}</span>
+            )}
+            <span className="text-[15px] leading-7 break-words">
+              {parts
+                ? parts.map((part, partIndex) =>
+                    part.highlighted ? (
+                      <mark key={partIndex} className="search-highlight" data-find-hit="">
+                        {part.text}
+                      </mark>
+                    ) : (
+                      <span key={partIndex}>{part.text}</span>
+                    ),
+                  )
+                : cue.text}
+              {href && (hit || secHit || matches) ? (
+                <a
+                  href={href}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="mt-1 block text-xs text-brand"
+                >
+                  在 {playLabel} 播放 · {clock}
+                </a>
+              ) : null}
+            </span>
+          </li>
+        )
+      })}
+    </ul>
+  )
+})

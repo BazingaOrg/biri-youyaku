@@ -61,3 +61,14 @@ test('strips Bilibili tracking params while keeping p/t and supports bare BV ids
   assert.equal(bare?.canonicalUrl, 'https://www.bilibili.com/video/BV1Np4y1W4gT')
   assert.equal(extractBvid('看 BV1Np4y1W4gT 吧'), 'BV1Np4y1W4gT')
 })
+
+test('createPlaybackUrlBuilder reuses parsed canonical base and replaces existing t param', () => {
+  const {createPlaybackUrlBuilder} = loadModule()
+  const bili = createPlaybackUrlBuilder('https://www.bilibili.com/video/BV1xx411c7mD?p=2&t=99')
+  assert.equal(bili?.(42.9), 'https://www.bilibili.com/video/BV1xx411c7mD?p=2&t=42')
+  const biliPlain = createPlaybackUrlBuilder('https://www.bilibili.com/video/BV1xx411c7mD')
+  assert.equal(biliPlain?.(7), 'https://www.bilibili.com/video/BV1xx411c7mD?t=7')
+  const yt = createPlaybackUrlBuilder('https://youtu.be/dQw4w9WgXcQ')
+  assert.equal(yt?.(65), 'https://www.youtube.com/watch?v=dQw4w9WgXcQ&t=65')
+  assert.equal(createPlaybackUrlBuilder('upload://local'), null)
+})

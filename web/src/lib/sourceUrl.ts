@@ -88,15 +88,27 @@ export function sourceHref(value?: string | null): string | null {
   }
 }
 
-export function playbackUrl(sourceUrl?: string | null, provider?: string | null, startSec?: number | null) {
+export function createPlaybackUrlBuilder(
+  sourceUrl?: string | null,
+  provider?: string | null,
+): ((startSec?: number | null) => string) | null {
   if (!sourceUrl || sourceUrl.startsWith('upload://') || sourceUrl.startsWith('file:')) return null
   const source = recognizeSourceUrl(sourceUrl)
   if (!source) return null
   if (provider && source.provider !== provider) return null
-  if (startSec == null || Number.isNaN(startSec)) return source.canonicalUrl
-  const url = new URL(source.canonicalUrl)
-  url.searchParams.set('t', String(Math.floor(startSec)))
-  return url.toString()
+  const baseUrl = new URL(source.canonicalUrl)
+  baseUrl.searchParams.delete('t')
+  const cleanBase = baseUrl.toString()
+  const sep = baseUrl.search ? '&' : '?'
+  return (startSec?: number | null) => {
+    if (startSec == null || Number.isNaN(startSec)) return source.canonicalUrl
+    return `${cleanBase}${sep}t=${Math.floor(startSec)}`
+  }
+}
+
+export function playbackUrl(sourceUrl?: string | null, provider?: string | null, startSec?: number | null) {
+  const build = createPlaybackUrlBuilder(sourceUrl, provider)
+  return build ? build(startSec) : null
 }
 
 export function subtitleLabel(source?: string | null): string {

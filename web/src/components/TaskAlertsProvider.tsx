@@ -2,7 +2,11 @@ import {useEffect, useMemo, useState} from 'react'
 import type {ReactNode} from 'react'
 import {listJobs} from '../lib/api'
 import {isRunning} from '../lib/jobStatus'
-import {createTaskAlertsRefresher, taskAlertRefreshDelay} from '../lib/taskAlerts'
+import {
+  areTaskAlertListsEqual,
+  createTaskAlertsRefresher,
+  taskAlertRefreshDelay,
+} from '../lib/taskAlerts'
 import {
   TaskAlertsActionsContext,
   TaskAlertsStateContext,
@@ -16,8 +20,8 @@ export function TaskAlertsProvider({children}: {children: ReactNode}) {
     loadJobs: listJobs,
     isRunning,
     onUpdate: (update) => {
-      setRunning(update.running)
-      setFailed(update.failed)
+      setRunning((prev) => (areTaskAlertListsEqual(prev, update.running) ? prev : update.running))
+      setFailed((prev) => (areTaskAlertListsEqual(prev, update.failed) ? prev : update.failed))
     },
   }))
   const {refresh} = refresher

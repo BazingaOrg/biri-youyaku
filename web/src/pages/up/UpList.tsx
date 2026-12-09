@@ -60,11 +60,15 @@ export function UpList({mid}: {mid: number}) {
   const [loadMoreError, setLoadMoreError] = useState<string | null>(null)
   const {get, pathname, setParams} = useUrlState()
   const query = get('q')
+  const [inputQuery, setInputQuery] = useState(query)
   const [debouncedQuery, setDebouncedQuery] = useState(query.trim())
   const filterValue = get('filter')
   const filter = filterValue === 'todo' || filterValue === 'done' ? filterValue : 'all'
   const order: UpOrder = get('order') === 'click' ? 'click' : 'pubdate'
   const search = catalogQuery(query, filter, order)
+  const pageRef = useRef(1)
+  pageRef.current = page
+  const batchesInFlightRef = useRef(false)
   const [initialView] = useState(() => readViewState(pathname, search))
   const restore = useRef(initialView)
   const pendingScroll = useRef<number | null>(null)
@@ -112,11 +116,35 @@ export function UpList({mid}: {mid: number}) {
   }, [quickMenuOpen])
 
   const loadBatches = useCallback(async (signal?: AbortSignal) => {
+    if (batchesInFlightRef.current) return
+    batchesInFlightRef.current = true
     try {
       const res = await listJobBatches({mid}, signal ? {signal} : undefined)
-      if (!signal?.aborted) setBatches(res.batches)
+      if (!signal?.aborted) {
+        setBatches((current) => {
+          const next = res.batches
+          if (
+            current.length === next.length &&
+            current.every(
+              (b, i) =>
+                b.id === next[i].id &&
+                b.status === next[i].status &&
+                b.updated_at === next[i].updated_at &&
+                b.completed_count === next[i].completed_count &&
+                b.failed_count === next[i].failed_count &&
+                b.queued_count === next[i].queued_count &&
+                b.current_bvid === next[i].current_bvid,
+            )
+          ) {
+            return current
+          }
+          return next
+        })
+      }
     } catch {
       // 批次状态轮询失败不打扰列表浏览
+    } finally {
+      batchesInFlightRef.current = false
     }
   }, [mid])
 
@@ -133,11 +161,15 @@ export function UpList({mid}: {mid: number}) {
 
   useEffect(() => {
     if (!hasActiveBatch) return
+    const controller = new AbortController()
     const timer = window.setInterval(() => {
       if (document.visibilityState === 'hidden') return
-      void loadBatches()
+      void loadBatches(controller.signal)
     }, 4000)
-    return () => window.clearInterval(timer)
+    return () => {
+      window.clearInterval(timer)
+      controller.abort()
+    }
   }, [hasActiveBatch, loadBatches])
 
   const queuedBvids = useMemo(() => {
@@ -151,10 +183,22 @@ export function UpList({mid}: {mid: number}) {
     return set
   }, [batches])
 
+  // 外部 URL q 变化（如前进/后退）时同步回本地输入框。
   useEffect(() => {
-    const timer = window.setTimeout(() => setDebouncedQuery(query.trim()), 300)
-    return () => window.clearTimeout(timer)
+    setInputQuery(query)
   }, [query])
+
+  // 本地输入防抖后再写 URL 与发起检索，避免每敲一字触发全树路由重渲染。
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      const trimmed = inputQuery.trim()
+      setDebouncedQuery(trimmed)
+      if (inputQuery !== query) {
+        setParams({q: inputQuery || null})
+      }
+    }, 280)
+    return () => window.clearTimeout(timer)
+  }, [inputQuery, query, setParams])
 
   const fetchPage = useCallback(
     async (pageNum: number, keyword: string, sortOrder: UpOrder, mode: 'reset' | 'append') => {
@@ -271,28 +315,31 @@ export function UpList({mid}: {mid: number}) {
     })
   }, [videos, filter, effectiveStatus])
 
-  const summarize = async (video: UpVideo) => {
-    setSummarizing((s) => new Set(s).add(video.bvid))
-    try {
-      const options: {task_type: 'summary'; email_enabled?: boolean} = {task_type: 'summary'}
-      if (runtime?.email_configured) options.email_enabled = true
-      const res = await createJob(video.url, options)
-      void refreshTaskAlerts()
-      setOverrides((o) => ({
-        ...o,
-        [video.bvid]: {status: res.status ?? 'PENDING', job_id: res.job_id, readId: createdNoteId(res)},
-      }))
-      toast.success(creationMessage(res), undefined, {taskName: video.title, dedupeKey: res.job_id})
-    } catch (err) {
-      toast.error('总结失败', err instanceof Error ? err.message : '请稍后再试', {taskName: video.title})
-    } finally {
-      setSummarizing((s) => {
-        const next = new Set(s)
-        next.delete(video.bvid)
-        return next
-      })
-    }
-  }
+  const summarize = useCallback(
+    async (video: UpVideo) => {
+      setSummarizing((s) => new Set(s).add(video.bvid))
+      try {
+        const options: {task_type: 'summary'; email_enabled?: boolean} = {task_type: 'summary'}
+        if (runtime?.email_configured) options.email_enabled = true
+        const res = await createJob(video.url, options)
+        void refreshTaskAlerts()
+        setOverrides((o) => ({
+          ...o,
+          [video.bvid]: {status: res.status ?? 'PENDING', job_id: res.job_id, readId: createdNoteId(res)},
+        }))
+        toast.success(creationMessage(res), undefined, {taskName: video.title, dedupeKey: res.job_id})
+      } catch (err) {
+        toast.error('总结失败', err instanceof Error ? err.message : '请稍后再试', {taskName: video.title})
+      } finally {
+        setSummarizing((s) => {
+          const next = new Set(s)
+          next.delete(video.bvid)
+          return next
+        })
+      }
+    },
+    [refreshTaskAlerts, runtime?.email_configured, toast],
+  )
 
   const counts = useMemo(() => {
     let done = 0
@@ -337,18 +384,30 @@ export function UpList({mid}: {mid: number}) {
     lastSelectedBvidRef.current = null
   }
 
-  const handleToggleSelect = (bvid: string, shiftKey: boolean) => {
-    setSelectedBvids((current) =>
-      toggleRangeSelection(
-        current,
-        selectableVisibleIds,
-        bvid,
-        lastSelectedBvidRef.current,
-        shiftKey,
-      ),
-    )
-    lastSelectedBvidRef.current = bvid
-  }
+  const handleToggleSelect = useCallback(
+    (bvid: string, shiftKey: boolean) => {
+      setSelectedBvids((current) =>
+        toggleRangeSelection(
+          current,
+          selectableVisibleIds,
+          bvid,
+          lastSelectedBvidRef.current,
+          shiftKey,
+        ),
+      )
+      lastSelectedBvidRef.current = bvid
+    },
+    [selectableVisibleIds],
+  )
+
+  const catalogContext = useMemo(
+    () => ({from: 'catalog', up: String(mid), q: query, filter, order}),
+    [filter, mid, order, query],
+  )
+
+  const handleRead = useCallback(() => {
+    saveViewState(pathname, search, {scrollY: window.scrollY, loadedPages: pageRef.current})
+  }, [pathname, search])
 
   const openSelectedBatchDialog = () => {
     if (selectedVideos.length === 0) return
@@ -584,8 +643,8 @@ export function UpList({mid}: {mid: number}) {
             <Search size={15} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-muted" />
             <input
               type="text"
-              value={query}
-              onChange={(e) => setParams({q: e.target.value || null})}
+              value={inputQuery}
+              onChange={(e) => setInputQuery(e.target.value)}
               placeholder="在该 UP 的投稿里搜标题"
               className="min-h-11 w-full rounded-2xl border border-line/80 bg-panel/90 py-2 pl-10 pr-3 text-sm shadow-sm outline-none transition-[border-color,box-shadow] duration-150 placeholder:text-muted/55 focus:border-brand/45 focus:ring-4 focus:ring-brand/10"
             />
@@ -670,8 +729,8 @@ export function UpList({mid}: {mid: number}) {
                     <VideoRow
                       key={video.bvid}
                       video={video}
-                      catalogContext={{from: 'catalog', up: String(mid), q: query, filter, order}}
-                      onRead={() => saveViewState(pathname, search, {scrollY: window.scrollY, loadedPages: page})}
+                      catalogContext={catalogContext}
+                      onRead={handleRead}
                       status={rowStatus}
                       jobId={jobIdOf(video)}
                       readId={overrides[video.bvid] ? overrides[video.bvid].readId : video.document_id || video.job_id}
@@ -680,8 +739,8 @@ export function UpList({mid}: {mid: number}) {
                       selectionMode={selectionMode}
                       selected={selectedBvids.has(video.bvid)}
                       selectable={selectable}
-                      onToggleSelect={(shiftKey) => handleToggleSelect(video.bvid, shiftKey)}
-                      onSummarize={() => void summarize(video)}
+                      onToggleSelect={handleToggleSelect}
+                      onSummarize={summarize}
                       index={index}
                     />
                   )

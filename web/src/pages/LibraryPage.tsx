@@ -1,6 +1,11 @@
 import {useCallback, useEffect, useMemo, useRef, useState} from 'react'
 import {Link} from 'wouter'
-import {listLibrary, type LibraryListItem} from '../lib/api'
+import {
+  listLibrary,
+  readLibraryListCache,
+  writeLibraryListCache,
+  type LibraryListItem,
+} from '../lib/api'
 import {formatDuration, formatSavedDay} from '../lib/format'
 import {Chip} from '../components/Chip'
 import {Button} from '../components/Button'
@@ -26,16 +31,18 @@ export function LibraryPage() {
   const {get, setParams, pathname, search} = useUrlState()
   const up = get('up')
   const tag = get('tag')
+  const cacheKey = `${up || ''}\u0000${tag || ''}`
   const {running, failed} = useTaskAlerts()
-  const [items, setItems] = useState<LibraryListItem[]>([])
-  const [loading, setLoading] = useState(true)
+  const initialCache = useRef(readLibraryListCache(cacheKey))
+  const [items, setItems] = useState<LibraryListItem[]>(() => initialCache.current?.items ?? [])
+  const [loading, setLoading] = useState(() => initialCache.current == null)
   const [loadingMore, setLoadingMore] = useState(false)
   const [error, setError] = useState<'initial' | 'partial' | null>(null)
-  const [nextCursor, setNextCursor] = useState<string | null>(null)
-  const [total, setTotal] = useState<number | null>(null)
+  const [nextCursor, setNextCursor] = useState<string | null>(() => initialCache.current?.nextCursor ?? null)
+  const [total, setTotal] = useState<number | null>(() => initialCache.current?.total ?? null)
   const [retryNonce, setRetryNonce] = useState(0)
-  const loadedPagesRef = useRef(1)
-  const nextCursorRef = useRef<string | null>(null)
+  const loadedPagesRef = useRef(initialCache.current?.loadedPages ?? 1)
+  const nextCursorRef = useRef<string | null>(initialCache.current?.nextCursor ?? null)
   const generationRef = useRef(0)
   const loadMoreAbortRef = useRef<AbortController | null>(null)
   const restore = useRef(readViewState(pathname, search))
@@ -47,6 +54,59 @@ export function LibraryPage() {
     loadMoreAbortRef.current?.abort()
     loadMoreAbortRef.current = null
     setLoadingMore(false)
+    const cached = retryNonce === 0 ? readLibraryListCache(cacheKey) : null
+    if (cached) {
+      setItems(cached.items)
+      setTotal(cached.total)
+      loadedPagesRef.current = cached.loadedPages
+      nextCursorRef.current = cached.nextCursor
+      setNextCursor(cached.nextCursor)
+      setLoading(false)
+      setError(null)
+      // 刚返回且缓存很新鲜（< 15s）时直接秒开，不再重复发多页请求；偏旧则静默刷新首页校验。
+      if (Date.now() - cached.savedAt < 15_000) {
+        return undefined
+      }
+      const bgController = new AbortController()
+      void (async () => {
+        try {
+          const fresh = await listLibrary({limit: PAGE_SIZE, up: up || undefined, tag: tag || undefined}, {signal: bgController.signal})
+          if (generation !== generationRef.current || bgController.signal.aborted) return
+          if (cached.loadedPages === 1) {
+            setItems(fresh.items)
+            setTotal(fresh.total)
+            nextCursorRef.current = fresh.next_cursor ?? null
+            setNextCursor(fresh.next_cursor ?? null)
+            writeLibraryListCache(cacheKey, {
+              items: fresh.items,
+              total: fresh.total,
+              nextCursor: fresh.next_cursor ?? null,
+              loadedPages: 1,
+            })
+          } else {
+            // 多页缓存时把新增首条合入顶部并更新 total，不破坏已滚动位置。
+            setTotal(fresh.total)
+            setItems((current) => {
+              const freshIds = new Set(fresh.items.map((item) => item.id))
+              const merged = [...fresh.items, ...current.filter((item) => !freshIds.has(item.id))]
+              writeLibraryListCache(cacheKey, {
+                items: merged,
+                total: fresh.total,
+                nextCursor: nextCursorRef.current,
+                loadedPages: loadedPagesRef.current,
+              })
+              return merged
+            })
+          }
+        } catch {
+          // 后台静默校验失败保留已有列表
+        }
+      })()
+      return () => {
+        generationRef.current += 1
+        bgController.abort()
+      }
+    }
     const controller = new AbortController()
     setLoading(true)
     setError(null)
@@ -70,6 +130,12 @@ export function LibraryPage() {
         loadedPagesRef.current = pages
         nextCursorRef.current = cursor
         setNextCursor(cursor)
+        writeLibraryListCache(cacheKey, {
+          items: collected,
+          total: page.total,
+          nextCursor: cursor,
+          loadedPages: pages,
+        })
       } catch {
         if (generation !== generationRef.current || controller.signal.aborted) return
         setItems([])
@@ -85,7 +151,7 @@ export function LibraryPage() {
       loadMoreAbortRef.current?.abort()
       loadMoreAbortRef.current = null
     }
-  }, [tag, up, retryNonce])
+  }, [cacheKey, tag, up, retryNonce])
 
   const loadMore = useCallback(async () => {
     const cursor = nextCursorRef.current
@@ -101,13 +167,20 @@ export function LibraryPage() {
         {signal: controller.signal},
       )
       if (generation !== generationRef.current || controller.signal.aborted) return
-      setItems((current) => {
-        const known = new Set(current.map((item) => item.id))
-        return [...current, ...page.items.filter((item) => !known.has(item.id))]
-      })
       loadedPagesRef.current += 1
       nextCursorRef.current = page.next_cursor ?? null
       setNextCursor(nextCursorRef.current)
+      setItems((current) => {
+        const known = new Set(current.map((item) => item.id))
+        const merged = [...current, ...page.items.filter((item) => !known.has(item.id))]
+        writeLibraryListCache(cacheKey, {
+          items: merged,
+          total: page.total,
+          nextCursor: nextCursorRef.current,
+          loadedPages: loadedPagesRef.current,
+        })
+        return merged
+      })
     } catch {
       if (generation !== generationRef.current || controller.signal.aborted) return
       setError('partial')
@@ -115,7 +188,7 @@ export function LibraryPage() {
       if (loadMoreAbortRef.current === controller) loadMoreAbortRef.current = null
       if (generation === generationRef.current) setLoadingMore(false)
     }
-  }, [loading, loadingMore, tag, up])
+  }, [cacheKey, loading, loadingMore, tag, up])
 
   useEffect(() => {
     const node = sentinelRef.current
