@@ -42,14 +42,16 @@ export function BatchStatusBanner({batches, onUpdated}: BatchStatusBannerProps) 
       {visible.map((batch) => {
         const paused = batch.status === 'PAUSED'
         const targetCount = Math.max(0, batch.total - batch.skipped_count)
+        const settledCount = batch.completed_count + batch.failed_count + batch.canceled_count
+        const progressPct = targetCount > 0 ? Math.min(100, Math.round((settledCount / targetCount) * 100)) : 0
         const busy = busyId === batch.id
         return (
           <div
             key={batch.id}
-            className={`grid gap-2 rounded-2xl border px-4 py-3 text-sm ${
+            className={`grid gap-2.5 rounded-2xl border px-4 py-3.5 text-sm shadow-card ${
               paused
-                ? 'border-warning/40 bg-warning/5'
-                : 'border-brand/25 bg-brandSoft/40'
+                ? 'border-warning/35 bg-panel/95'
+                : 'border-brand/25 bg-panel/95'
             }`}
           >
             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -61,7 +63,7 @@ export function BatchStatusBanner({batches, onUpdated}: BatchStatusBannerProps) 
                 )}
                 <span className="truncate font-medium text-ink">{batch.label}</span>
                 <span
-                  className={`rounded-full px-2 py-0.5 text-xs ${
+                  className={`rounded-full px-2 py-0.5 text-xs font-medium ${
                     paused ? 'bg-warning/15 text-warning' : 'bg-brandSoft text-brand'
                   }`}
                 >
@@ -103,20 +105,31 @@ export function BatchStatusBanner({batches, onUpdated}: BatchStatusBannerProps) 
               </div>
             </div>
 
+            {targetCount > 0 ? (
+              <div className="h-1.5 w-full overflow-hidden rounded-full bg-lift">
+                <div
+                  className={`h-full rounded-full transition-[width] duration-300 ease-[cubic-bezier(0.23,1,0.32,1)] ${
+                    paused ? 'bg-warning' : 'bg-brandSolid'
+                  }`}
+                  style={{width: `${Math.max(progressPct, batch.current_job_id ? 6 : 0)}%`}}
+                />
+              </div>
+            ) : null}
+
             <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted tabular-nums">
               <span>已完成 {batch.completed_count} / {targetCount}</span>
               <span>排队 {batch.queued_count}</span>
               {batch.failed_count > 0 ? <span className="text-danger">失败 {batch.failed_count}</span> : null}
               {batch.skipped_count > 0 ? <span>已跳过 {batch.skipped_count}</span> : null}
               {batch.current_job_id ? (
-                <Link href={`/jobs/${batch.current_job_id}`} className="truncate text-brand hover:underline">
+                <Link href={`/jobs/${batch.current_job_id}`} className="truncate font-medium text-brand hover:underline">
                   当前：{batch.current_title || batch.current_bvid || '处理中'} →
                 </Link>
               ) : null}
             </div>
 
             {batch.pause_reason ? (
-              <p className="text-xs text-warning">{batch.pause_reason}</p>
+              <p className="rounded-xl bg-warning/10 px-3 py-2 text-xs text-warning">{batch.pause_reason}</p>
             ) : null}
           </div>
         )

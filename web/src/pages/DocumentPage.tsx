@@ -303,29 +303,42 @@ export function DocumentPage({id}: {id: string}) {
       <div className="grid grid-cols-1 justify-center gap-0 lg:grid-cols-[minmax(0,720px)_220px] lg:gap-x-14">
         <article className="min-w-0">
           <BackButton href={back.href} label={back.label} />
-          <h1 className="mt-3 font-serif text-[1.7rem] font-bold leading-snug tracking-[0.01em] break-words sm:text-[1.875rem]">
+          <h1 className="mt-4 font-serif text-[1.75rem] font-bold leading-[1.32] tracking-[0.01em] break-words text-ink sm:text-[2rem]">
             {title}
           </h1>
-          <div className="mt-2.5 flex flex-wrap items-center gap-x-3.5 gap-y-1 text-sm text-muted">
+          <div className="mt-3 flex flex-wrap items-center gap-x-2.5 gap-y-1.5 text-sm text-muted">
             {mid ? (
-              <Link href={`/?up=${mid}`} className="hover:text-brand">
+              <Link href={`/?up=${mid}`} className="font-medium text-ink/85 transition-colors hover:text-brand">
                 {author || '未注明作者'}
               </Link>
             ) : (
               <span>{author || '未注明作者'}</span>
             )}
-            <span>{formatDuration(duration)}</span>
-            {provider ? <span>{provider}</span> : null}
+            <span className="text-muted/40" aria-hidden>·</span>
+            <span className="tabular-nums">{formatDuration(duration)}</span>
+            {provider ? (
+              <>
+                <span className="text-muted/40" aria-hidden>·</span>
+                <span>{provider}</span>
+              </>
+            ) : null}
             {originalPage ? (
-              <a href={originalPage} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 hover:text-brand">
-                在{provider || '原页面'}打开 <ExternalLink size={13} />
-              </a>
+              <>
+                <span className="text-muted/40" aria-hidden>·</span>
+                <a href={originalPage} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 text-brand/90 transition-colors hover:text-brand hover:underline underline-offset-4">
+                  在{provider || '原页面'}打开 <ExternalLink size={13} />
+                </a>
+              </>
             ) : null}
           </div>
           {tags.length > 0 ? (
-            <div className="mt-2 flex flex-wrap gap-2.5">
+            <div className="mt-3 flex flex-wrap gap-1.5">
               {tags.map((tag) => (
-                <Link key={tag} href={`/?tag=${encodeURIComponent(tag)}`} className="text-[13px] text-muted hover:text-brand">
+                <Link
+                  key={tag}
+                  href={`/?tag=${encodeURIComponent(tag)}`}
+                  className="rounded-full bg-lift/90 px-2.5 py-0.5 text-xs text-muted transition-colors hover:bg-brandSoft hover:text-brand"
+                >
                   #{tag}
                 </Link>
               ))}
@@ -342,7 +355,7 @@ export function DocumentPage({id}: {id: string}) {
             </p>
           ) : null}
 
-          <div className="sticky top-14 z-10 mt-4 border-b border-line bg-canvas pb-2.5">
+          <div className="sticky top-14 z-10 -mx-2 mt-5 border-b border-line/70 bg-canvas/85 px-2 pb-2.5 backdrop-blur-md">
             <div className="flex flex-wrap items-center gap-2 pt-3">
               <Segmented
                 value={tab}
@@ -372,7 +385,7 @@ export function DocumentPage({id}: {id: string}) {
                 {menuOpen ? (
                   <div
                     role="menu"
-                    className="absolute right-0 top-11 z-30 min-w-[200px] rounded-[14px] border border-line bg-panel p-1.5 shadow-card"
+                    className="animate-pop origin-top-right absolute right-0 top-11 z-30 min-w-[216px] rounded-2xl border border-line/90 bg-panel/95 p-1.5 shadow-cardHover backdrop-blur-md"
                   >
                     <button
                       type="button"
@@ -452,7 +465,7 @@ export function DocumentPage({id}: {id: string}) {
             </details>
           ) : null}
 
-          <div ref={searchContentRef} className="mt-4">
+          <div ref={searchContentRef} className="mt-6">
             {tab === 'notes' ? (
               markdown ? (
                 <LazyMarkdown markdown={markdown} query={q} injectHeadingIds />
@@ -475,8 +488,8 @@ export function DocumentPage({id}: {id: string}) {
                       id={`cue-${index}`}
                       data-sec={Math.floor(cue.start)}
                       data-search-block=""
-                      className={`grid scroll-mt-52 grid-cols-[3.5rem_minmax(0,1fr)] gap-3 rounded-lg px-2 py-1.5 ${
-                        !q && (hit || secHit) ? 'bg-brandSoft' : ''
+                      className={`grid scroll-mt-52 grid-cols-[3.5rem_minmax(0,1fr)] gap-3 rounded-xl px-2.5 py-2 transition-colors hover:bg-panel/80 ${
+                        !q && (hit || secHit) ? 'bg-brandSoft/80' : ''
                       }`}
                     >
                       {href ? (
@@ -537,16 +550,18 @@ export function DocumentPage({id}: {id: string}) {
           </div>
         </article>
         <aside className={`sticky top-32 hidden self-start pt-7 text-[13px] lg:block ${tab === 'notes' ? '' : 'invisible'}`}>
-          <h4 className="mb-2 text-xs tracking-[0.06em] text-muted">目录</h4>
-          {headings.map((heading) => (
-            <a
-              key={heading.id}
-              href={`#${heading.id}`}
-              className={`block border-l-2 border-line py-1 pl-3 text-muted hover:text-ink ${heading.hit ? 'after:ml-1.5 after:text-brand after:content-["•"]' : ''}`}
-            >
-              {heading.text}
-            </a>
-          ))}
+          <h4 className="mb-2.5 text-[11px] font-medium tracking-[0.1em] text-muted/80">目录</h4>
+          <nav aria-label="本篇目录" className="grid">
+            {headings.map((heading) => (
+              <a
+                key={heading.id}
+                href={`#${heading.id}`}
+                className={`block border-l-2 border-line/80 py-1.5 pl-3.5 leading-snug text-muted transition-[color,border-color] duration-150 hover:border-brand/70 hover:text-ink ${heading.hit ? 'after:ml-1.5 after:text-brand after:content-["•"]' : ''}`}
+              >
+                {heading.text}
+              </a>
+            ))}
+          </nav>
         </aside>
       </div>
 

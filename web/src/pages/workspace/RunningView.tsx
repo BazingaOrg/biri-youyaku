@@ -61,14 +61,14 @@ export function RunningView({
       <MetaBar job={job} />
       <StepCarousel steps={steps} currentIndex={currentIdx} followKey={job.summary?.length ?? 0} />
       {failure && (
-        <div className="rounded-2xl border border-danger/50 bg-danger/20 p-4 text-sm text-danger shadow-card">
+        <div className="rounded-2xl border border-danger/30 bg-danger/10 p-4 text-sm text-danger shadow-card">
           <div className="flex flex-wrap items-start justify-between gap-2">
             <p className="text-base font-semibold">{failure.title}</p>
             <button
               type="button"
               aria-label="复制错误详情"
               onClick={copyErrorDetail}
-              className="inline-flex items-center gap-1 rounded-xl border border-danger/40 bg-panel/40 px-2 py-1 text-xs text-danger transition hover:bg-danger/30"
+              className="inline-flex items-center gap-1 rounded-xl border border-danger/30 bg-panel/75 px-2.5 py-1 text-xs text-danger transition-[background-color,transform] duration-150 hover:bg-danger/15 active:scale-95"
             >
               <Copy size={12} /> 复制
             </button>

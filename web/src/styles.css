@@ -16,8 +16,8 @@
   --color-fg-rgb: 43 42 51;
   --color-fg-muted: #746e7b;
   --color-fg-muted-rgb: 116 110 123;
-  --color-border: #ece3d6;
-  --color-border-rgb: 236 227 214;
+  --color-border: #e9dfd1;
+  --color-border-rgb: 233 223 209;
   --color-brand: #b33f66;
   --color-brand-rgb: 179 63 102;
   --color-brand-solid: #b33f66;
@@ -26,18 +26,25 @@
   --color-on-brand-rgb: 255 255 255;
   --color-brand-soft: #fbe7ee;
   --color-brand-soft-rgb: 251 231 238;
-  --color-success: #5b8c6a;
-  --color-success-rgb: 91 140 106;
-  --color-warning: #c98a3f;
-  --color-warning-rgb: 201 138 63;
+  --color-success: #4f8260;
+  --color-success-rgb: 79 130 96;
+  --color-warning: #c58235;
+  --color-warning-rgb: 197 130 53;
   --color-danger: #a63d52;
   --color-danger-rgb: 166 61 82;
   --color-danger-solid: #96364a;
   --color-danger-solid-rgb: 150 54 74;
   --color-on-danger: #ffffff;
   --color-on-danger-rgb: 255 255 255;
-  --shadow-card: 0 1px 2px rgba(43, 42, 51, 0.04), 0 8px 24px rgba(43, 42, 51, 0.06);
-  --shadow-card-hover: 0 2px 4px rgba(43, 42, 51, 0.05), 0 14px 32px rgba(43, 42, 51, 0.08);
+  --ease-out-expo: cubic-bezier(0.23, 1, 0.32, 1);
+  --shadow-card:
+    inset 0 1px 0 rgba(255, 255, 255, 0.78),
+    0 1px 2px rgba(43, 42, 51, 0.045),
+    0 8px 24px -4px rgba(43, 42, 51, 0.055);
+  --shadow-card-hover:
+    inset 0 1px 0 rgba(255, 255, 255, 0.85),
+    0 2px 6px rgba(43, 42, 51, 0.055),
+    0 16px 36px -6px rgba(43, 42, 51, 0.09);
   color: theme('colors.ink');
   background: theme('colors.canvas');
   -webkit-font-smoothing: antialiased;
@@ -75,8 +82,14 @@
     --color-danger-solid-rgb: 150 63 88;
     --color-on-danger: #ffffff;
     --color-on-danger-rgb: 255 255 255;
-    --shadow-card: inset 0 0 0 1px rgba(255, 255, 255, 0.04), 0 8px 24px rgba(0, 0, 0, 0.4);
-    --shadow-card-hover: inset 0 0 0 1px rgba(255, 255, 255, 0.06), 0 14px 32px rgba(0, 0, 0, 0.46);
+    --shadow-card:
+      inset 0 1px 0 rgba(255, 255, 255, 0.05),
+      inset 0 0 0 1px rgba(255, 255, 255, 0.03),
+      0 8px 24px -4px rgba(0, 0, 0, 0.42);
+    --shadow-card-hover:
+      inset 0 1px 0 rgba(255, 255, 255, 0.08),
+      inset 0 0 0 1px rgba(255, 255, 255, 0.05),
+      0 16px 36px -6px rgba(0, 0, 0, 0.52);
     color-scheme: dark;
 }
 
@@ -137,6 +150,11 @@ input[type='search']::-webkit-search-decoration {
   display: none;
 }
 
+::selection {
+  background-color: rgb(var(--color-brand-rgb) / 0.16);
+  color: inherit;
+}
+
 body {
   margin: 0;
   min-width: 320px;
@@ -144,12 +162,24 @@ body {
   font-family: theme('fontFamily.sans');
   color: theme('colors.ink');
   background-color: var(--color-bg);
-  background-image: radial-gradient(circle at 1px 1px, rgba(43, 42, 51, 0.05) 1px, transparent 0);
-  background-size: 22px 22px;
+  background-image:
+    radial-gradient(ellipse 80% 42% at 50% -8%, rgb(var(--color-brand-rgb) / 0.055), transparent 72%),
+    radial-gradient(circle at 1px 1px, rgba(43, 42, 51, 0.032) 1px, transparent 0);
+  background-size: 100% 100%, 24px 24px;
+  background-repeat: no-repeat, repeat;
 }
 
 :root[data-theme='dark'] body {
-    background-image: radial-gradient(circle at 1px 1px, rgba(237, 231, 219, 0.045) 1px, transparent 0);
+  background-image:
+    radial-gradient(ellipse 80% 42% at 50% -8%, rgb(var(--color-brand-rgb) / 0.08), transparent 72%),
+    radial-gradient(circle at 1px 1px, rgba(237, 231, 219, 0.03) 1px, transparent 0);
+}
+
+/* 仅在精细指针设备启用微幅缩略图缩放，避免触屏误触滞留悬停态。 */
+@media (hover: hover) and (pointer: fine) {
+  .video-card:hover .video-thumb {
+    transform: scale(1.035);
+  }
 }
 
 ::view-transition-old(root),

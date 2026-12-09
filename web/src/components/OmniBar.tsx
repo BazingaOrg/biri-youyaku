@@ -63,9 +63,9 @@ export function OmniBar({
       <label htmlFor="omni" className="sr-only">
         粘贴视频链接或搜索笔记
       </label>
-      <div className="flex min-h-14 items-center gap-2 rounded-[18px] border border-line bg-panel py-1.5 pl-4 pr-1.5 shadow-card focus-within:border-brand/40 focus-within:ring-2 focus-within:ring-brand/25">
-        <span className="flex text-muted/70" aria-hidden>
-          {isLink ? <Link size={20} /> : <Search size={20} />}
+      <div className="flex min-h-14 items-center gap-2 rounded-[20px] border border-line/90 bg-panel/95 py-1.5 pl-4 pr-2 shadow-card backdrop-blur-sm transition-[border-color,box-shadow] duration-200 focus-within:border-brand/45 focus-within:shadow-cardHover focus-within:ring-4 focus-within:ring-brand/10">
+        <span className={`flex transition-colors duration-150 ${isLink ? 'text-brand' : 'text-muted/65'}`} aria-hidden>
+          {isLink ? <Link size={19} /> : <Search size={19} />}
         </span>
         <input
           id="omni"
@@ -110,20 +110,21 @@ export function OmniBar({
       </div>
       {resolving ? (
         <div
-          className="mt-2.5 flex items-center gap-2 rounded-[14px] border border-line bg-panel px-4 py-3.5 text-sm text-muted"
+          className="animate-fade-in-up mt-2.5 flex items-center gap-2 rounded-2xl border border-line/80 bg-panel/95 px-4 py-3.5 text-sm text-muted shadow-card"
           aria-live="polite"
         >
+          <span className="h-2 w-2 rounded-full bg-brand motion-safe:animate-pulse" />
           正在检查已有笔记…
         </div>
       ) : null}
       {!resolving && action.kind === 'existing' && action.existing ? (
-        <div className="mt-2.5 flex flex-wrap items-center gap-3 rounded-[14px] border border-line bg-panel px-4 py-3.5">
+        <div className="animate-fade-in-up mt-2.5 flex flex-wrap items-center gap-3 rounded-2xl border border-line/90 bg-panel/95 px-4 py-3.5 shadow-card">
           <div className="min-w-0 flex-1 basis-[260px]">
             <p className="text-xs text-muted">
               这个视频已经有笔记
               {action.existing.savedAt ? ` · ${formatSavedDay(action.existing.savedAt)} 保存` : ''}
             </p>
-            <p className="font-semibold break-words">{action.existing.title}</p>
+            <p className="mt-0.5 font-semibold break-words text-ink">{action.existing.title}</p>
           </div>
           <div className="flex flex-wrap gap-2">
             <Button variant="secondary" onClick={onGenerate} disabled={busy}>
@@ -136,10 +137,10 @@ export function OmniBar({
         </div>
       ) : null}
       {!resolving && action.kind === 'new-link' ? (
-        <div className="mt-2.5 flex flex-wrap items-center gap-3 rounded-[14px] border border-line bg-panel px-4 py-3.5">
+        <div className="animate-fade-in-up mt-2.5 flex flex-wrap items-center gap-3 rounded-2xl border border-brand/25 bg-panel/95 px-4 py-3.5 shadow-card">
           <div className="min-w-0 flex-1 basis-[260px]">
-            <p className="text-xs text-muted">识别到支持的视频来源</p>
-            <p className="font-semibold break-words">{activeJobId ? '这条内容正在处理，可以查看任务进度' : '生成后会出现在列表顶部，可以离开页面'}</p>
+            <p className="text-xs font-medium text-brand">识别到支持的视频来源</p>
+            <p className="mt-0.5 font-semibold break-words text-ink">{activeJobId ? '这条内容正在处理，可以查看任务进度' : '生成后会出现在列表顶部，可以离开页面'}</p>
           </div>
           <div className="flex w-full sm:hidden">
             <Button type="submit" variant="primary" className="ml-auto" disabled={busy || resolving}>

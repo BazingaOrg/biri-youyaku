@@ -287,7 +287,7 @@ export function TasksPage() {
   return (
     <div className="mx-auto w-full max-w-5xl">
       <BackButton href="/" label="全部笔记" />
-      <h1 className="mt-3 text-2xl font-semibold tracking-[-0.012em]">管理任务记录</h1>
+      <h1 className="mt-3 font-serif text-2xl font-bold tracking-[0.01em] text-ink sm:text-[1.7rem]">管理任务记录</h1>
       <p className="mt-1 text-sm text-muted">删除已完成任务会一并删除对应笔记。</p>
       {batches.some((b) => b.status === 'RUNNING' || b.status === 'PAUSED') ? (
         <div className="mt-4">
@@ -340,12 +340,13 @@ export function TasksPage() {
           <RabbitScene mood="asleep" title="还没有任务记录" />
         ) : null}
         {!loading && jobs.length > 0 ? (
-          <ul>
+          <ul className="divide-y divide-line/60">
             {jobs.map((job) => {
               const running = isRunning(job.status)
               const failed = job.status === 'FAILED'
+              const done = job.status === 'COMPLETED'
               return (
-                <li key={job.id} className="grid grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-2 border-b border-line py-3">
+                <li key={job.id} className="-mx-3 grid grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-3 rounded-2xl px-3 py-3.5 transition-[background-color,box-shadow] duration-150 hover:bg-panel/85 hover:shadow-card">
                   <label className="grid min-h-10 min-w-10 -m-2 cursor-pointer place-items-center">
                     <input
                       type="checkbox"
@@ -357,22 +358,40 @@ export function TasksPage() {
                     />
                   </label>
                   <div className="min-w-0">
-                    <Link href={`/jobs/${job.id}`} className="block truncate text-sm font-medium hover:text-brand">
+                    <Link href={`/jobs/${job.id}`} className="block truncate text-[15px] font-medium text-ink transition-colors hover:text-brand">
                       {job.title || job.url}
                     </Link>
-                    {job.status === 'COMPLETED' && job.read_id ? (
-                      <Link href={docHref(job.read_id, {from: 'task'})} className="inline-flex min-h-8 items-center text-sm text-brand">
-                        阅读笔记
+                    {done && job.read_id ? (
+                      <Link href={docHref(job.read_id, {from: 'task'})} className="inline-flex min-h-7 items-center text-[13px] font-medium text-brand hover:underline underline-offset-4">
+                        阅读笔记 →
                       </Link>
                     ) : null}
-                    <p className="mt-0.5 flex flex-wrap items-center gap-x-2 text-[13px] text-muted">
+                    <p className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-[12.5px] text-muted">
                       <span>{job.author || '未注明作者'}</span>
+                      <span className="text-muted/40" aria-hidden>·</span>
                       <span className="tabular-nums">{formatDate(job.updated_at ?? job.created_at)}</span>
                       <span
-                        className={`rounded-full px-2 py-0.5 text-xs ${
-                          failed ? 'bg-danger/15 text-danger' : running ? 'bg-brandSoft text-brand' : 'bg-lift text-muted'
+                        className={`inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-[11.5px] font-medium ${
+                          failed
+                            ? 'bg-danger/15 text-danger'
+                            : running
+                              ? 'bg-brandSoft text-brand'
+                              : done
+                                ? 'bg-success/15 text-success'
+                                : 'bg-lift text-muted'
                         }`}
                       >
+                        <span
+                          className={`h-1.5 w-1.5 rounded-full ${
+                            failed
+                              ? 'bg-danger'
+                              : running
+                                ? 'bg-brand motion-safe:animate-pulse'
+                                : done
+                                  ? 'bg-success'
+                                  : 'bg-muted/60'
+                          }`}
+                        />
                         {formatStatus(job.status)}
                       </span>
                     </p>
@@ -383,9 +402,9 @@ export function TasksPage() {
                         type="button"
                         aria-label="删除"
                         onClick={() => handleDelete(job.id)}
-                        className="grid h-11 w-11 place-items-center rounded-xl text-muted hover:bg-lift hover:text-danger"
+                        className="grid h-10 w-10 place-items-center rounded-xl text-muted transition-[background-color,color,transform] duration-150 hover:bg-danger/10 hover:text-danger active:scale-95"
                       >
-                        <Trash2 size={18} />
+                        <Trash2 size={17} />
                       </button>
                     </IconTooltip>
                   ) : null}

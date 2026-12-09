@@ -45,14 +45,14 @@ export function VideoRow({
   return (
     <li
       style={{animationDelay: `${Math.min(index, 6) * 40}ms`}}
-      className={`grid items-center gap-3 rounded-2xl p-2 transition-[background-color] ${
+      className={`video-card grid items-center gap-3.5 rounded-2xl border p-2.5 transition-[background-color,border-color,box-shadow] duration-150 ${
         selectionMode
-          ? 'grid-cols-[auto_7.5rem_minmax(0,1fr)_auto]'
-          : 'grid-cols-[7.5rem_minmax(0,1fr)_auto]'
+          ? 'grid-cols-[auto_7.75rem_minmax(0,1fr)_auto]'
+          : 'grid-cols-[7.75rem_minmax(0,1fr)_auto]'
       } ${
         selected
-          ? 'bg-brandSoft/55 ring-1 ring-brand/30'
-          : 'bg-lift/55 hover:bg-brandSoft/30'
+          ? 'border-brand/35 bg-brandSoft/55 shadow-card'
+          : 'border-line/70 bg-panel/80 hover:border-brand/25 hover:bg-panel hover:shadow-card'
       }`}
     >
       {selectionMode ? (
@@ -79,20 +79,20 @@ export function VideoRow({
         </label>
       ) : null}
 
-      <div className="relative aspect-video overflow-hidden rounded-xl bg-panel">
+      <div className="relative aspect-video overflow-hidden rounded-xl bg-lift ring-1 ring-line/60">
         {video.cover && (
           <img
             src={video.cover}
             alt=""
             loading="lazy"
             referrerPolicy="no-referrer"
-            className="h-full w-full object-cover"
+            className="video-thumb h-full w-full object-cover transition-transform duration-300 ease-[cubic-bezier(0.23,1,0.32,1)]"
             onError={(e) => {
               e.currentTarget.style.display = 'none'
             }}
           />
         )}
-        <span className="absolute bottom-1 right-1 rounded bg-ink/70 px-1 text-[10px] font-medium text-canvas">
+        <span className="absolute bottom-1.5 right-1.5 rounded-md bg-ink/75 px-1.5 py-0.5 text-[10px] font-medium tabular-nums text-canvas backdrop-blur-sm">
           {formatDuration(video.duration)}
         </span>
       </div>
@@ -102,9 +102,9 @@ export function VideoRow({
           href={video.url}
           external
           text={video.title}
-          className="text-sm font-medium text-ink hover:text-brand"
+          className="text-[14.5px] font-medium leading-snug text-ink transition-colors hover:text-brand"
         />
-        <p className="mt-1 truncate text-xs text-muted">{formatDay(video.pubdate * 1000)}</p>
+        <p className="mt-1 truncate text-xs tabular-nums text-muted">{formatDay(video.pubdate * 1000)}</p>
       </div>
 
       <div className="flex items-center justify-end">

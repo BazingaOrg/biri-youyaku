@@ -510,10 +510,10 @@ export function UpList({mid}: {mid: number}) {
         <BackButton />
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div className="min-w-0">
-            <h1 className="truncate text-2xl font-semibold tracking-[-0.012em] text-ink sm:text-3xl">
+            <h1 className="truncate font-serif text-2xl font-bold tracking-[0.01em] text-ink sm:text-3xl">
               {author || `UP ${mid}`}
             </h1>
-            <p className="mt-1 text-sm text-muted">
+            <p className="mt-1 text-sm text-muted tabular-nums">
               共 {total} 条投稿{videos.length > 0 && ` · 已加载 ${videos.length}`}
             </p>
           </div>
@@ -539,7 +539,7 @@ export function UpList({mid}: {mid: number}) {
                   <ChevronDown size={13} />
                 </Button>
                 {quickMenuOpen ? (
-                  <div className="absolute right-0 z-30 mt-1.5 w-52 rounded-2xl border border-line bg-panel p-1.5 shadow-cardHover">
+                  <div className="animate-pop origin-top-right absolute right-0 z-30 mt-1.5 w-56 rounded-2xl border border-line/90 bg-panel/95 p-1.5 shadow-cardHover backdrop-blur-md">
                     <button
                       type="button"
                       onClick={() => void openQuickBatchDialog(10)}
@@ -587,7 +587,7 @@ export function UpList({mid}: {mid: number}) {
               value={query}
               onChange={(e) => setParams({q: e.target.value || null})}
               placeholder="在该 UP 的投稿里搜标题"
-              className="min-h-11 w-full rounded-2xl bg-lift py-2 pl-10 pr-3 text-sm outline-none placeholder:text-muted/55 focus:ring-2 focus:ring-brand/30"
+              className="min-h-11 w-full rounded-2xl border border-line/80 bg-panel/90 py-2 pl-10 pr-3 text-sm shadow-sm outline-none transition-[border-color,box-shadow] duration-150 placeholder:text-muted/55 focus:border-brand/45 focus:ring-4 focus:ring-brand/10"
             />
           </label>
           <Segmented

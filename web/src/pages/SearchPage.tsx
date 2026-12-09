@@ -234,30 +234,32 @@ function ResultGroup({
   if (group.match.tags.length) meta.push('标签')
 
   return (
-    <article className="border-b border-line py-4">
+    <article className="-mx-3 rounded-2xl border-b border-line/60 px-3 py-4 transition-[background-color,box-shadow] duration-150 hover:bg-panel/85 hover:shadow-card">
       <div className="flex flex-wrap items-baseline gap-2">
         {id ? (
-          <Link href={docHref(id, ctx)} className="min-w-0 flex-1 basis-[300px] text-base font-semibold leading-snug break-words hover:text-brand">
+          <Link href={docHref(id, ctx)} className="min-w-0 flex-1 basis-[300px] font-serif text-[17px] font-semibold leading-snug break-words text-ink transition-colors hover:text-brand">
             <SearchHighlight text={group.title} query={query} mode="fts" />
           </Link>
         ) : (
-          <p className="text-base font-semibold">
+          <p className="font-serif text-[17px] font-semibold">
             <SearchHighlight text={group.title} query={query} mode="fts" />
           </p>
         )}
       </div>
-      <p className="mt-0.5 flex flex-wrap gap-x-2.5 gap-y-1 text-[13px] text-muted">
+      <p className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-[12.5px] text-muted">
         {group.mid != null && group.mid > 0 && group.author ? (
-          <Link href={`/?up=${group.mid}`} className="text-ink/80 hover:text-brand">
+          <Link href={`/?up=${group.mid}`} className="font-medium text-ink/80 transition-colors hover:text-brand">
             <SearchHighlight text={group.author} query={query} />
           </Link>
         ) : <span><SearchHighlight text={group.author || '未注明作者'} query={query} /></span>}
-        <span>{formatDuration(group.duration ?? undefined)}</span>
-        <span>{formatSavedDay(group.saved_at)}</span>
-        {meta.length ? <span className="text-brand">{meta.join('、')}匹配</span> : null}
+        <span className="text-muted/40" aria-hidden>·</span>
+        <span className="tabular-nums">{formatDuration(group.duration ?? undefined)}</span>
+        <span className="text-muted/40" aria-hidden>·</span>
+        <span className="tabular-nums">{formatSavedDay(group.saved_at)}</span>
+        {meta.length ? <span className="rounded-full bg-brandSoft px-2 py-0.5 text-[11.5px] font-medium text-brand">{meta.join('、')}匹配</span> : null}
       </p>
       {shown.length > 0 ? (
-        <ul className="mt-2.5 grid gap-0.5">
+        <ul className="mt-3 grid gap-1.5 border-l-2 border-brand/25 pl-3">
           {shown.map((hit, index) => {
             const tab = hit.kind === 'notes' ? 'notes' : 'subs'
             const at =

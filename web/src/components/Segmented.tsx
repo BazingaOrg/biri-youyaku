@@ -21,7 +21,7 @@ export function Segmented<T extends string>({
     <div
       role="tablist"
       aria-label={ariaLabel}
-      className="inline-flex max-w-full flex-wrap gap-0.5 rounded-xl bg-lift p-[3px]"
+      className="inline-flex max-w-full flex-wrap gap-0.5 rounded-xl border border-line/60 bg-lift/90 p-[3px]"
     >
       {options.map((option) => {
         const on = option.value === value
@@ -32,13 +32,17 @@ export function Segmented<T extends string>({
             role="tab"
             aria-selected={on}
             onClick={() => onChange(option.value)}
-            className={`inline-flex min-h-8 items-center rounded-[9px] px-3 text-[13px] whitespace-nowrap transition-colors ${
-              on ? 'bg-panel font-medium text-ink shadow-sm' : 'text-muted hover:text-ink'
+            className={`inline-flex min-h-8 items-center rounded-[9px] px-3 text-[13px] whitespace-nowrap transition-[background-color,color,box-shadow,transform] duration-150 active:scale-[0.97] ${
+              on
+                ? 'bg-panel font-medium text-ink shadow-sm ring-1 ring-line/60'
+                : 'text-muted hover:text-ink'
             }`}
           >
             {option.label}
             {option.count != null && option.count !== '' ? (
-              <span className="ml-1 tabular-nums text-muted/80">{option.count}</span>
+              <span className={`ml-1.5 tabular-nums ${on ? 'text-brand' : 'text-muted/75'}`}>
+                {option.count}
+              </span>
             ) : null}
           </button>
         )

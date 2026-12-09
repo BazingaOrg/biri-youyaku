@@ -212,8 +212,13 @@ export function LibraryPage() {
         {!loading && items.length > 0
           ? groups.map(([label, rows]) => (
               <section key={label}>
-                {!filtered ? <h2 className="mt-7 mb-1 text-xs font-semibold tracking-[0.06em] text-muted/80">{label}</h2> : null}
-                <ul>
+                {!filtered ? (
+                  <h2 className="mt-8 mb-2 flex items-center gap-3 text-xs font-medium tracking-[0.08em] text-muted/85">
+                    <span>{label}</span>
+                    <span className="h-px flex-1 bg-line/70" aria-hidden />
+                  </h2>
+                ) : null}
+                <ul className="divide-y divide-line/60">
                   {rows.map((item) => (
                     <LibraryRow key={item.id} item={item} ctx={ctx} />
                   ))}
@@ -243,28 +248,38 @@ function LibraryRow({
 }) {
   const href = libraryItemHref(item, ctx)
   return (
-    <li className="grid grid-cols-1 gap-1 border-b border-line py-3.5 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-start sm:gap-x-4">
+    <li className="-mx-3 grid grid-cols-1 gap-1.5 rounded-2xl px-3 py-4 transition-[background-color,box-shadow] duration-150 hover:bg-panel/85 hover:shadow-card sm:grid-cols-[minmax(0,1fr)_auto] sm:items-start sm:gap-x-5">
       <div className="grid min-w-0 gap-1">
-        <ClampText href={href} text={item.title} className="text-base font-semibold leading-snug hover:text-brand" />
-        {item.tldr ? <p className="line-clamp-1 text-sm text-muted">{item.tldr}</p> : null}
-        <p className="flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1 text-[13px] text-muted">
+        <ClampText href={href} text={item.title} className="font-serif text-[17px] font-semibold leading-snug tracking-[0.005em] text-ink transition-colors hover:text-brand" />
+        {item.tldr ? <p className="line-clamp-1 text-sm leading-relaxed text-muted">{item.tldr}</p> : null}
+        <p className="mt-0.5 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1.5 text-[12.5px] text-muted">
           {item.mid ? (
-            <Link href={`/?up=${item.mid}`} className="text-ink/80 hover:text-brand">
+            <Link href={`/?up=${item.mid}`} className="font-medium text-ink/80 transition-colors hover:text-brand">
               {item.author || '未注明作者'}
             </Link>
           ) : (
             <span>{item.author || '未注明作者'}</span>
           )}
-          <span>{formatDuration(item.duration ?? undefined)}</span>
-          {sourceLabel(item.provider) ? <span>{sourceLabel(item.provider)}</span> : null}
+          <span className="text-muted/40" aria-hidden>·</span>
+          <span className="tabular-nums">{formatDuration(item.duration ?? undefined)}</span>
+          {sourceLabel(item.provider) ? (
+            <>
+              <span className="text-muted/40" aria-hidden>·</span>
+              <span>{sourceLabel(item.provider)}</span>
+            </>
+          ) : null}
           {item.tags.map((tag) => (
-            <Link key={tag} href={`/?tag=${encodeURIComponent(tag)}`} className="hover:text-brand">
+            <Link
+              key={tag}
+              href={`/?tag=${encodeURIComponent(tag)}`}
+              className="rounded-full bg-lift/90 px-2 py-0.5 text-[11.5px] text-muted transition-colors hover:bg-brandSoft hover:text-brand"
+            >
               #{tag}
             </Link>
           ))}
         </p>
       </div>
-      <span className="hidden text-right text-xs tabular-nums text-muted/80 sm:block sm:pt-1">
+      <span className="hidden text-right text-xs tabular-nums text-muted/75 sm:block sm:pt-1">
         {formatSavedDay(item.saved_at)}
       </span>
     </li>

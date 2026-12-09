@@ -62,10 +62,10 @@ export function StepCarousel({steps, currentIndex, followKey}: StepCarouselProps
   }
 
   return (
-    <section className="min-w-0 w-full rounded-2xl bg-lift/70 p-4 sm:p-5">
+    <section className="min-w-0 w-full rounded-2xl border border-line/80 bg-panel/85 p-4 shadow-card sm:p-5">
       <div className="overflow-hidden">
         <div
-          className="flex min-w-0 transition-transform duration-[220ms] ease-[cubic-bezier(0.2,0.8,0.2,1)]"
+          className="flex min-w-0 transition-transform duration-[220ms] ease-[cubic-bezier(0.23,1,0.32,1)]"
           style={{transform: `translateX(-${displayIndex * 100}%)`}}
         >
           {steps.map((step, idx) => {
@@ -74,10 +74,10 @@ export function StepCarousel({steps, currentIndex, followKey}: StepCarouselProps
               <div key={step.key} className="min-w-0 w-full shrink-0 pr-1">
                 <div className={`grid min-w-0 gap-3 rounded-2xl border p-4 sm:p-5 ${
                   isFailed
-                    ? 'border-danger/40 bg-danger/10'
+                    ? 'border-danger/35 bg-danger/10'
                     : step.state === 'active'
-                      ? 'border-brand/30 bg-brandSoft/40'
-                      : 'border-line bg-lift'
+                      ? 'border-brand/25 bg-brandSoft/35'
+                      : 'border-line/70 bg-lift/55'
                 }`}>
                   <div className="flex items-center gap-3">
                     <span className={`grid h-7 w-7 place-items-center rounded-full ${
@@ -132,7 +132,7 @@ export function StepCarousel({steps, currentIndex, followKey}: StepCarouselProps
                 aria-label={`第 ${idx + 1} 步：${step.label}`}
                 aria-current={idx === safeCurrent ? 'step' : undefined}
                 onClick={() => go(idx)}
-                className={`h-2 rounded-full transition-all duration-[220ms] ease-[cubic-bezier(0.2,0.8,0.2,1)] ${
+                className={`h-2 rounded-full transition-[width,background-color] duration-[220ms] ease-[cubic-bezier(0.23,1,0.32,1)] ${
                   isCurrent ? 'w-6 bg-brand' : step.state === 'done' ? 'w-2 bg-brand/40' : step.state === 'failed' ? 'w-2 bg-danger/60' : 'w-2 bg-line'
                 }`}
               />

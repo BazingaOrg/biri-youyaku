@@ -46,22 +46,22 @@ module.exports = {
       },
       keyframes: {
         pop: {
-          '0%': {opacity: '0', transform: 'translateY(-6px) scale(0.98)'},
+          '0%': {opacity: '0', transform: 'translateY(-4px) scale(0.96)'},
           '100%': {opacity: '1', transform: 'translateY(0) scale(1)'},
         },
         'pop-out': {
           '0%': {opacity: '1', transform: 'translateY(0) scale(1)'},
-          '100%': {opacity: '0', transform: 'translateY(-6px) scale(0.98)'},
+          '100%': {opacity: '0', transform: 'translateY(-4px) scale(0.96)'},
         },
         'fade-in-up': {
-          '0%': {opacity: '0', transform: 'translateY(8px)'},
+          '0%': {opacity: '0', transform: 'translateY(6px)'},
           '100%': {opacity: '1', transform: 'translateY(0)'},
         },
       },
       animation: {
-        pop: 'pop 180ms ease-out',
-        'pop-out': 'pop-out 150ms ease-out',
-        'fade-in-up': 'fade-in-up 200ms ease-out',
+        pop: 'pop 180ms cubic-bezier(0.23, 1, 0.32, 1)',
+        'pop-out': 'pop-out 140ms cubic-bezier(0.23, 1, 0.32, 1)',
+        'fade-in-up': 'fade-in-up 200ms cubic-bezier(0.23, 1, 0.32, 1)',
       },
     },
   },

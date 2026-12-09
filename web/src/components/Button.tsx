@@ -8,8 +8,8 @@ const VARIANT: Record<ButtonVariant, string> = {
   primary:
     'bg-brandSolid text-onBrand shadow-card hover:brightness-105 disabled:opacity-50',
   secondary:
-    'border border-line bg-panel text-ink hover:bg-lift disabled:opacity-50',
-  ghost: 'bg-transparent text-muted hover:bg-lift hover:text-ink disabled:opacity-40',
+    'border border-line/90 bg-panel text-ink shadow-[inset_0_1px_0_rgba(255,255,255,0.6)] dark:shadow-none hover:border-line hover:bg-lift/80 disabled:opacity-50',
+  ghost: 'bg-transparent text-muted hover:bg-lift/85 hover:text-ink disabled:opacity-40',
   danger:
     'bg-dangerSolid text-onDanger shadow-card hover:brightness-105 disabled:opacity-50',
 }
@@ -28,7 +28,7 @@ export function buttonClassName({
   size?: ButtonSize
   className?: string
 } = {}) {
-  return `inline-flex w-fit max-w-full items-center justify-center gap-1.5 whitespace-nowrap font-medium transition-[transform,background-color,color,filter] active:scale-[0.98] disabled:cursor-not-allowed ${VARIANT[variant]} ${SIZE[size]} ${className}`
+  return `inline-flex w-fit max-w-full items-center justify-center gap-1.5 whitespace-nowrap font-medium transition-[transform,background-color,border-color,color,filter,box-shadow] duration-150 ease-[cubic-bezier(0.23,1,0.32,1)] active:scale-[0.97] disabled:cursor-not-allowed ${VARIANT[variant]} ${SIZE[size]} ${className}`
 }
 
 interface ButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {
