@@ -72,13 +72,18 @@ def escape_fts_query(query: str) -> str:
     return " ".join(f'"{" ".join(_safe_token(token) for token in group)}"' for group in groups)
 
 
-def make_snippet(text: str, *, query: str = "", max_len: int = _SNIPPET_MAX) -> str:
+def make_snippet(
+    text: str,
+    *,
+    query: str = "",
+    max_len: int = _SNIPPET_MAX,
+    patterns: list[re.Pattern[str]] | None = None,
+) -> str:
     body = (text or "").strip()
     if len(body) <= max_len:
         return body
-    matches = [
-        match.start() for pattern in _query_match_patterns(query) if (match := pattern.search(body))
-    ]
+    compiled = patterns if patterns is not None else _query_match_patterns(query)
+    matches = [match.start() for pattern in compiled if (match := pattern.search(body))]
     if not matches:
         return body[: max_len - 1].rstrip() + "…"
     match_at = min(matches)
@@ -109,6 +114,16 @@ def _matches_any_pattern(text: str, patterns: list[re.Pattern[str]]) -> bool:
     return all(pattern.search(text) is not None for pattern in patterns)
 
 
+def _summary_file_exists(summary_path: str | None) -> bool:
+    if not summary_path:
+        return False
+    path = summary_storage.resolve_stored_path(summary_path)
+    try:
+        return path.is_file()
+    except OSError:
+        return False
+
+
 def _read_summary_markdown(summary_path: str | None) -> str | None:
     if not summary_path:
         return None
@@ -127,15 +142,16 @@ def _build_hits(
     scope: str,
     markdown: str,
     transcript_json: Any,
+    patterns: list[re.Pattern[str]] | None = None,
 ) -> list[dict[str, Any]]:
-    patterns = _query_match_patterns(query)
+    compiled = patterns if patterns is not None else _query_match_patterns(query)
     hits: list[dict[str, Any]] = []
 
-    if scope in {"all", "notes"} and markdown and _matches_any_pattern(markdown, patterns):
+    if scope in {"all", "notes"} and markdown and _matches_any_pattern(markdown, compiled):
         hits.append(
             {
                 "kind": "note",
-                "snippet": make_snippet(markdown, query=query),
+                "snippet": make_snippet(markdown, query=query, patterns=compiled),
             }
         )
 
@@ -144,11 +160,11 @@ def _build_hits(
         sub_hits: list[dict[str, Any]] = []
         for cue in cues:
             text = cue["text"]
-            if _matches_any_pattern(text, patterns) or _contains(text, query):
+            if _matches_any_pattern(text, compiled) or _contains(text, query):
                 sub_hits.append(
                     {
                         "kind": "sub",
-                        "snippet": make_snippet(text, query=query),
+                        "snippet": make_snippet(text, query=query, patterns=compiled),
                         "start_sec": cue["start"],
                         "end_sec": cue["end"],
                     }
@@ -158,16 +174,16 @@ def _build_hits(
         if not sub_hits and cues:
             # Multi-word query may span adjacent cues.
             joined = " ".join(cue["text"] for cue in cues)
-            if _matches_any_pattern(joined, patterns):
+            if _matches_any_pattern(joined, compiled):
                 first_start = None
                 for cue in cues:
-                    if any(p.search(cue["text"]) for p in patterns):
+                    if any(p.search(cue["text"]) for p in compiled):
                         first_start = cue["start"]
                         break
                 sub_hits.append(
                     {
                         "kind": "sub",
-                        "snippet": make_snippet(joined, query=query),
+                        "snippet": make_snippet(joined, query=query, patterns=compiled),
                         "start_sec": first_start,
                     }
                 )
@@ -257,20 +273,18 @@ def search_library(
             "groups": [],
         }
 
-    rows: list[Any] = []
+    # 两阶段拉取：先只取轻量排序键，完成排序与游标过滤后再按页批量拉取详情与 transcript_json，
+    # 避免命中上百篇时把所有大字幕 JSON 一次性读入内存。
+    candidate_rows: list[Any] = []
     id_list = list(matched_ids)
     with connect() as connection:
         for offset in range(0, len(id_list), 500):
             batch = id_list[offset : offset + 500]
             placeholders = ",".join("?" for _ in batch)
-            rows.extend(
+            candidate_rows.extend(
                 connection.execute(
                     f"""
-                    SELECT
-                      id, url, source_provider, source_id, source_part,
-                      bvid, cid, mid, title, author, duration,
-                      transcript_json, summary_path, tags_json,
-                      created_at, updated_at, completed_at
+                    SELECT id, updated_at
                     FROM jobs
                     WHERE id IN ({placeholders})
                       AND status = ?
@@ -281,62 +295,100 @@ def search_library(
             )
 
     # Order by updated_at DESC, id DESC
-    rows.sort(key=lambda r: (r["updated_at"] or 0, r["id"]), reverse=True)
+    candidate_rows.sort(key=lambda r: (r["updated_at"] or 0, r["id"]), reverse=True)
 
     if cursor_at is not None and cursor_id is not None:
-        rows = [
+        candidate_rows = [
             row
-            for row in rows
+            for row in candidate_rows
             if (row["updated_at"] or 0) < cursor_at
             or ((row["updated_at"] or 0) == cursor_at and row["id"] < cursor_id)
         ]
 
+    compiled_patterns = _query_match_patterns(query)
+    need_transcript = scope_key in {"all", "subs"}
+    transcript_col = "transcript_json" if need_transcript else "NULL AS transcript_json"
+    batch_size = max(page_size + 1, page_size * 2)
     groups: list[dict[str, Any]] = []
-    for row in rows:
-        markdown = _read_summary_markdown(row["summary_path"])
-        if markdown is None:
-            continue
-        tags = parse_tags(row["tags_json"])
-        hits = _build_hits(
-            query=query,
-            scope=scope_key,
-            markdown=markdown,
-            transcript_json=row["transcript_json"],
-        )
-        job_id = row["id"]
-        saved_at = row["completed_at"] or row["created_at"]
-        groups.append(
-            {
-                "document_id": job_id,
-                "job_id": job_id,
-                "title": row["title"],
-                "author": row["author"],
-                "mid": row["mid"],
-                "provider": row["source_provider"] or "bilibili",
-                "source_id": row["source_id"],
-                "source_part": row["source_part"] or "",
-                "bvid": row["bvid"],
-                "cid": row["cid"],
-                "source_url": row["url"],
-                "duration": row["duration"],
-                "tags": tags,
-                "tldr": extract_tldr(markdown),
-                "saved_at": saved_at,
-                "updated_at": row["updated_at"],
-                "match": {
-                    "title": _contains(row["title"], query),
-                    "author": _contains(row["author"], query),
-                    "bvid": bvid_exact_match(query, row["bvid"]),
-                    "source_id": bool(
-                        (row["source_provider"] or "bilibili") != "bilibili"
-                        and row["source_id"]
-                        and query.casefold() == str(row["source_id"]).casefold()
-                    ),
-                    "tags": [t for t in tags if _contains(t, query)],
-                },
-                "hits": hits,
-            }
-        )
+
+    for start in range(0, len(candidate_rows), batch_size):
+        slice_ids = [row["id"] for row in candidate_rows[start : start + batch_size]]
+        if not slice_ids:
+            break
+        placeholders = ",".join("?" for _ in slice_ids)
+        with connect() as connection:
+            detail_rows = connection.execute(
+                f"""
+                SELECT
+                  id, url, source_provider, source_id, source_part,
+                  bvid, cid, mid, title, author, duration,
+                  {transcript_col}, summary_path, tldr, tags_json,
+                  created_at, updated_at, completed_at
+                FROM jobs
+                WHERE id IN ({placeholders})
+                """,
+                slice_ids,
+            ).fetchall()
+        row_by_id = {row["id"]: row for row in detail_rows}
+        for job_id in slice_ids:
+            row = row_by_id.get(job_id)
+            if row is None:
+                continue
+            stored_tldr = row["tldr"]
+            if scope_key == "subs" and stored_tldr is not None:
+                if not _summary_file_exists(row["summary_path"]):
+                    continue
+                markdown = ""
+                tldr_value: str | None = stored_tldr or None
+            else:
+                loaded_md = _read_summary_markdown(row["summary_path"])
+                if loaded_md is None:
+                    continue
+                markdown = loaded_md
+                tldr_value = (stored_tldr or None) if stored_tldr is not None else extract_tldr(markdown)
+            tags = parse_tags(row["tags_json"])
+            hits = _build_hits(
+                query=query,
+                scope=scope_key,
+                markdown=markdown,
+                transcript_json=row["transcript_json"],
+                patterns=compiled_patterns,
+            )
+            saved_at = row["completed_at"] or row["created_at"]
+            groups.append(
+                {
+                    "document_id": job_id,
+                    "job_id": job_id,
+                    "title": row["title"],
+                    "author": row["author"],
+                    "mid": row["mid"],
+                    "provider": row["source_provider"] or "bilibili",
+                    "source_id": row["source_id"],
+                    "source_part": row["source_part"] or "",
+                    "bvid": row["bvid"],
+                    "cid": row["cid"],
+                    "source_url": row["url"],
+                    "duration": row["duration"],
+                    "tags": tags,
+                    "tldr": tldr_value,
+                    "saved_at": saved_at,
+                    "updated_at": row["updated_at"],
+                    "match": {
+                        "title": _contains(row["title"], query),
+                        "author": _contains(row["author"], query),
+                        "bvid": bvid_exact_match(query, row["bvid"]),
+                        "source_id": bool(
+                            (row["source_provider"] or "bilibili") != "bilibili"
+                            and row["source_id"]
+                            and query.casefold() == str(row["source_id"]).casefold()
+                        ),
+                        "tags": [t for t in tags if _contains(t, query)],
+                    },
+                    "hits": hits,
+                }
+            )
+            if len(groups) > page_size:
+                break
         if len(groups) > page_size:
             break
 

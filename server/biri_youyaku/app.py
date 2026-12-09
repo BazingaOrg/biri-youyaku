@@ -5,6 +5,7 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import JSONResponse
 from slowapi import _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
@@ -227,6 +228,20 @@ class _UnhandledExceptionMiddleware:
             await response(scope, receive, send)
 
 
+class _SelectiveGZipMiddleware:
+    """对大 JSON 响应启用 GZip，但跳过 SSE /stream 防止流式事件被压缩缓冲。"""
+
+    def __init__(self, app, *, minimum_size: int = 1024) -> None:
+        self.app = app
+        self.gzip = GZipMiddleware(app, minimum_size=minimum_size)
+
+    async def __call__(self, scope, receive, send) -> None:
+        if scope["type"] != "http" or str(scope.get("path") or "").endswith("/stream"):
+            await self.app(scope, receive, send)
+            return
+        await self.gzip(scope, receive, send)
+
+
 def create_app() -> FastAPI:
     app = FastAPI(title="Biri-Youyaku Server", version="0.1.0", lifespan=lifespan)
     # slowapi：超额自动 429，每路由用 @limiter.limit("...") 声明阈值
@@ -237,6 +252,7 @@ def create_app() -> FastAPI:
     # 确保 429 与 500 响应都会带上 CORS 头。
     app.add_middleware(SlowAPIMiddleware)
     app.add_middleware(_UnhandledExceptionMiddleware)
+    app.add_middleware(_SelectiveGZipMiddleware, minimum_size=1024)
     app.add_middleware(
         CORSMiddleware,
         allow_origins=settings.cors_origins,

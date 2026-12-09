@@ -4,6 +4,7 @@ from collections.abc import Awaitable, Callable
 from biri_youyaku.config import settings
 from biri_youyaku.jobs import repo
 from biri_youyaku.jobs.model import Job, JobOptions
+from biri_youyaku.library.util import extract_tldr
 from biri_youyaku.modules.asr import get_transcriber
 from biri_youyaku.modules.asr.base import ProgressCallback, TranscribeRequest
 from biri_youyaku.modules.bilibili import audio, subtitle
@@ -88,7 +89,7 @@ async def summarize(
         on_segment=on_segment,
     )
     summary_path = summary_storage.save(job.id, summary_md)
-    repo.set_summary_path(job.id, summary_path)
+    repo.set_summary_path(job.id, summary_path, tldr=extract_tldr(summary_md) or "")
     return summary_md
 
 

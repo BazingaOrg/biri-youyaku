@@ -40,7 +40,8 @@ CREATE TABLE IF NOT EXISTS jobs (
   token_usage_json TEXT,
   stage_timings_json TEXT,
   email_error     TEXT,
-  tags_json       TEXT
+  tags_json       TEXT,
+  tldr            TEXT
 );
 
 CREATE INDEX IF NOT EXISTS idx_jobs_status ON jobs(status);
@@ -157,10 +158,23 @@ def init_db() -> None:
             "stage_timings_json": "ALTER TABLE jobs ADD COLUMN stage_timings_json TEXT",
             "email_error": "ALTER TABLE jobs ADD COLUMN email_error TEXT",
             "tags_json": "ALTER TABLE jobs ADD COLUMN tags_json TEXT",
+            "tldr": "ALTER TABLE jobs ADD COLUMN tldr TEXT",
         }
         for column, statement in migrations.items():
             if column not in columns:
                 connection.execute(statement)
+        # 新增索引放在列迁移之后，确保老库升级时目标列已存在。
+        connection.execute(
+            "CREATE INDEX IF NOT EXISTS idx_jobs_library "
+            "ON jobs(status, completed_at DESC, created_at DESC, id DESC)"
+        )
+        connection.execute(
+            "CREATE INDEX IF NOT EXISTS idx_jobs_mid ON jobs(mid) WHERE mid IS NOT NULL"
+        )
+        connection.execute(
+            "CREATE INDEX IF NOT EXISTS idx_jobs_source "
+            "ON jobs(source_provider, source_id, source_part)"
+        )
         connection.execute(
             """
             UPDATE jobs

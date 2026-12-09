@@ -663,10 +663,15 @@ def update_options(
     )
 
 
-def set_summary_path(job_id: str, summary_path: Path | str) -> None:
+def set_summary_path(
+    job_id: str, summary_path: Path | str, *, tldr: str | None = None
+) -> None:
     from biri_youyaku.modules.storage import summary as summary_storage
 
-    _set(job_id, summary_path=summary_storage.to_stored_path(summary_path))
+    fields: dict[str, Any] = {"summary_path": summary_storage.to_stored_path(summary_path)}
+    if tldr is not None:
+        fields["tldr"] = tldr
+    _set(job_id, **fields)
 
 
 def add_stage_timing(job_id: str, stage: str, started_at: int, ended_at: int) -> None:

@@ -569,6 +569,7 @@ async def _do_summarize(job_id: str, stage: _RunStage) -> None:
         summary=summary_md,
         email_error=email_error,
         tags=fresh_job.tags,
+        document_id=job_id if fresh_job.options.task_type == "summary" else None,
     )
     # 轻量 FTS5 索引：best-effort，不阻塞或影响已完成的 job。
     try:

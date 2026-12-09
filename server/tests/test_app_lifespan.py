@@ -160,3 +160,28 @@ async def _until_cancelled(events: list[str], name: str) -> None:
     except asyncio.CancelledError:
         events.append(name)
         raise
+
+
+def test_selective_gzip_compresses_large_json_and_skips_sse():
+    from fastapi.responses import PlainTextResponse
+    from fastapi.testclient import TestClient
+
+    app = FastAPI()
+    app.add_middleware(app_module._SelectiveGZipMiddleware, minimum_size=1024)
+
+    @app.get("/big")
+    def big():
+        return {"payload": "a" * 4096}
+
+    @app.get("/v1/jobs/1/stream")
+    def stream():
+        return PlainTextResponse("data: " + ("b" * 4096) + "\n\n", media_type="text/event-stream")
+
+    client = TestClient(app)
+    r_big = client.get("/big", headers={"Accept-Encoding": "gzip"})
+    assert r_big.status_code == 200
+    assert r_big.headers.get("content-encoding") == "gzip"
+
+    r_stream = client.get("/v1/jobs/1/stream", headers={"Accept-Encoding": "gzip"})
+    assert r_stream.status_code == 200
+    assert "content-encoding" not in r_stream.headers

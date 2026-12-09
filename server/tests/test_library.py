@@ -245,3 +245,60 @@ def test_escape_fts_query_and_make_snippet():
     assert escape_fts_query("Rust教程") == '"Rust 教 程"'
     assert escape_fts_query("OR AND NOT") == ""
     assert "目标词" in make_snippet("前面" * 80 + "目标词" + "后面" * 80, query="目标词", max_len=40)
+
+
+def test_list_library_backfills_and_reuses_persisted_tldr(tmp_path, monkeypatch):
+    db.init_db()
+    job_id = _make_completed_job(
+        tmp_path,
+        bvid="BVtldr",
+        cid=1,
+        summary_md="> 缓存的一句话定位\n\n## 00:00 内容\n细节",
+    )
+    # 首次 list_library 为历史空 tldr 懒回填
+    first = list_library(limit=10)
+    assert first["items"][0]["tldr"] == "缓存的一句话定位"
+    with db.connect() as conn:
+        stored = conn.execute("SELECT tldr FROM jobs WHERE id = ?", (job_id,)).fetchone()
+    assert stored["tldr"] == "缓存的一句话定位"
+
+    # 第二次 list_library 命中已存 tldr，不再读取磁盘 markdown 全文
+    from biri_youyaku.library import repo as library_repo
+
+    def fail_if_read(_path):
+        raise AssertionError("should not read summary file when tldr is persisted")
+
+    monkeypatch.setattr(library_repo, "_read_summary_markdown", fail_if_read)
+    second = list_library(limit=10)
+    assert second["items"][0]["document_id"] == job_id
+    assert second["items"][0]["tldr"] == "缓存的一句话定位"
+
+
+def test_search_library_paginates_before_reading_excess_rows(tmp_path):
+    db.init_db()
+    ids = []
+    for idx in range(5):
+        ids.append(
+            _make_completed_job(
+                tmp_path,
+                bvid=f"BVpage{idx}",
+                cid=idx + 1,
+                title=f"性能优化第 {idx} 讲",
+                summary_md=f"> 第 {idx} 讲概述\n\n## 00:00 要点\n性能优化实践",
+                transcript=[TranscriptItem(start=float(idx + 1), end=float(idx + 2), text="性能优化实战")],
+                completed_at=1000 + idx * 100,
+            )
+        )
+
+    page1 = search_library(q="性能优化", scope="all", limit=2)
+    assert [g["document_id"] for g in page1["groups"]] == [ids[4], ids[3]]
+    assert page1["has_more"] is True
+    assert page1["next_cursor"] is not None
+
+    page2 = search_library(q="性能优化", scope="all", cursor=page1["next_cursor"], limit=2)
+    assert [g["document_id"] for g in page2["groups"]] == [ids[2], ids[1]]
+    assert page2["has_more"] is True
+
+    page3 = search_library(q="性能优化", scope="all", cursor=page2["next_cursor"], limit=2)
+    assert [g["document_id"] for g in page3["groups"]] == [ids[0]]
+    assert page3["has_more"] is False

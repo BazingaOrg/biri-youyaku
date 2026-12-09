@@ -115,6 +115,8 @@ async def test_fetch_rejects_live_video(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_fetch_uses_configured_duration_limit(monkeypatch):
+    youtube.fetch.cache_clear()
+
     async def fake_run(_args):
         return 0, json.dumps({"id": "dQw4w9WgXcQ", "duration": 3}), ""
 
@@ -122,6 +124,24 @@ async def test_fetch_uses_configured_duration_limit(monkeypatch):
     monkeypatch.setattr(youtube.settings, "max_video_duration_seconds", 2)
     with pytest.raises(RuntimeError, match="时长"):
         await youtube.fetch("https://youtu.be/dQw4w9WgXcQ")
+
+
+@pytest.mark.asyncio
+async def test_fetch_caches_metadata_across_repeated_lookups(monkeypatch):
+    youtube.fetch.cache_clear()
+    calls = 0
+
+    async def fake_run(_args):
+        nonlocal calls
+        calls += 1
+        return 0, json.dumps({"id": "dQw4w9WgXcQ", "duration": 30, "title": "Cached"}), ""
+
+    monkeypatch.setattr(youtube, "_run", fake_run)
+    first = await youtube.fetch("https://youtu.be/dQw4w9WgXcQ")
+    second = await youtube.fetch("https://www.youtube.com/watch?v=dQw4w9WgXcQ")
+    assert first == second
+    assert calls == 1
+    youtube.fetch.cache_clear()
 
 
 @pytest.mark.asyncio

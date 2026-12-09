@@ -16,6 +16,7 @@ from urllib.parse import urlparse
 
 import httpx
 
+from biri_youyaku.modules._cache import ttl_lru
 from biri_youyaku.modules.transcript import TranscriptItem
 from biri_youyaku.config import settings
 from biri_youyaku.sources.identity import SourceIdentity, identify_url
@@ -202,10 +203,15 @@ def _chapters(value: object) -> list[Chapter] | None:
     return items or None
 
 
-async def fetch(url: str) -> MediaMeta:
-    identity = _identity(url)
+@ttl_lru(maxsize=128, ttl_seconds=600)
+async def _fetch_meta_cached(
+    canonical_url: str,
+    source_id: str,
+    source_part: str,
+    max_duration: int,
+) -> MediaMeta:
     code, stdout, _stderr = await _run(
-        ["--dump-single-json", "--no-playlist", "--no-warnings", identity.canonical_url]
+        ["--dump-single-json", "--no-playlist", "--no-warnings", canonical_url]
     )
     if code != 0:
         raise _safe_error("无法获取 YouTube 视频信息")
@@ -213,7 +219,7 @@ async def fetch(url: str) -> MediaMeta:
         info = json.loads(stdout)
     except json.JSONDecodeError as exc:
         raise _safe_error("YouTube 返回了无效的视频信息") from exc
-    if not isinstance(info, dict) or str(info.get("id") or "") != identity.source_id:
+    if not isinstance(info, dict) or str(info.get("id") or "") != source_id:
         raise _safe_error("无法确认 YouTube 视频身份")
     if info.get("is_live") or str(info.get("live_status") or "") in {"is_live", "is_upcoming"}:
         raise _safe_error("暂不支持直播或预告视频")
@@ -223,25 +229,38 @@ async def fetch(url: str) -> MediaMeta:
         or isinstance(duration, bool)
         or not math.isfinite(duration)
         or duration <= 0
-        or duration > _max_duration_seconds()
+        or duration > max_duration
     ):
         raise _safe_error("视频时长不在支持范围内")
     subtitle_url, subtitle_language, subtitle_source = _subtitle_details(info)
     return MediaMeta(
-        url=identity.canonical_url,
+        url=canonical_url,
         bvid="",
         cid=None,
-        title=str(info.get("title") or identity.source_id),
+        title=str(info.get("title") or source_id),
         author=str(info.get("uploader") or info.get("channel") or ""),
         duration=float(duration),
         subtitle_url=subtitle_url,
         chapters=_chapters(info.get("chapters")),
         provider="youtube",
-        source_id=identity.source_id,
-        source_part=identity.source_part,
+        source_id=source_id,
+        source_part=source_part,
         subtitle_language=subtitle_language,
         subtitle_source=subtitle_source,
     )
+
+
+async def fetch(url: str) -> MediaMeta:
+    identity = _identity(url)
+    return await _fetch_meta_cached(
+        identity.canonical_url,
+        identity.source_id,
+        identity.source_part,
+        _max_duration_seconds(),
+    )
+
+
+fetch.cache_clear = _fetch_meta_cached.cache_clear  # type: ignore[attr-defined]
 
 
 def _subtitle_request_url(value: str) -> str | None:

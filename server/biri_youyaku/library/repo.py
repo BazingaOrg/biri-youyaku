@@ -45,6 +45,16 @@ def _normalize_document_id(document_id: str) -> str:
     return raw
 
 
+def _summary_file_exists(summary_path: str | None) -> bool:
+    if not summary_path:
+        return False
+    path = summary_storage.resolve_stored_path(summary_path)
+    try:
+        return path.is_file()
+    except OSError:
+        return False
+
+
 def _read_summary_markdown(summary_path: str | None) -> str | None:
     if not summary_path:
         return None
@@ -139,6 +149,7 @@ def list_library(
           j.duration AS duration,
           j.tags_json AS tags_json,
           j.summary_path AS summary_path,
+          j.tldr AS tldr,
           COALESCE(j.completed_at, j.created_at) AS saved_at,
           j.updated_at AS updated_at
         FROM jobs j
@@ -154,10 +165,19 @@ def list_library(
         ).fetchone()
 
     items: list[dict[str, Any]] = []
+    tldr_backfills: list[tuple[str, str]] = []
     for row in rows:
-        markdown = _read_summary_markdown(row["summary_path"])
-        if markdown is None:
-            continue
+        stored_tldr = row["tldr"]
+        if stored_tldr is not None:
+            if not _summary_file_exists(row["summary_path"]):
+                continue
+            tldr_value: str | None = stored_tldr or None
+        else:
+            markdown = _read_summary_markdown(row["summary_path"])
+            if markdown is None:
+                continue
+            tldr_value = extract_tldr(markdown)
+            tldr_backfills.append((tldr_value or "", row["job_id"]))
         job_id = row["job_id"]
         items.append(
             {
@@ -173,7 +193,7 @@ def list_library(
                 "bvid": row["bvid"],
                 "cid": row["cid"],
                 "duration": row["duration"],
-                "tldr": extract_tldr(markdown),
+                "tldr": tldr_value,
                 "tags": parse_tags(row["tags_json"]),
                 "saved_at": row["saved_at"],
                 "updated_at": row["updated_at"],
@@ -181,6 +201,16 @@ def list_library(
         )
         if len(items) > page_size:
             break
+
+    if tldr_backfills:
+        try:
+            with connect() as connection:
+                connection.executemany(
+                    "UPDATE jobs SET tldr = ? WHERE id = ? AND tldr IS NULL",
+                    tldr_backfills,
+                )
+        except Exception:
+            pass
 
     has_more = len(items) > page_size
     next_cursor = None
